@@ -102,7 +102,7 @@ def fetch_eia_data(
         log.info(f"  → Got {len(response_data)} rows (total: {len(all_rows)})")
 
         # Check if there are more pages
-        total = data.get("response", {}).get("total", 0)
+        total = int(data.get("response", {}).get("total", 0))
         offset += page_size
         if offset >= total:
             break
