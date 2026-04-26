@@ -1,9 +1,3 @@
-# Running the Data Pipeline — Standalone Guide
-
-> All commands tested and verified ✅
-
----
-
 ## 1. One-Time Setup (venv + dependencies)
 
 ```bash
