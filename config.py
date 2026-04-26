@@ -1,6 +1,7 @@
 
 import os
 from pathlib import Path
+from dotenv import load_dotenv
 
 # ─── Project Paths ────────────────────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -21,8 +22,8 @@ MODELS_DIR.mkdir(parents=True, exist_ok=True)
 PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 
 # ─── API Keys (set via environment variables for security) ────────────────────
-# Usage:  export EIA_API_KEY="your-key-here"
-#         export NOAA_TOKEN="your-token-here"
+# Usage:  Create a .env file with EIA_API_KEY="your-key-here" and NOAA_TOKEN="your-token-here"
+load_dotenv()
 EIA_API_KEY = os.environ.get("EIA_API_KEY", "")
 NOAA_TOKEN = os.environ.get("NOAA_TOKEN", "")
 
