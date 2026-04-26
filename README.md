@@ -8,7 +8,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 
 # Install dependencies
-pip install pandas numpy matplotlib scikit-learn statsmodels requests
+pip install pandas numpy matplotlib scikit-learn statsmodels requests python-dotenv
 
 # (Optional) For deep learning models later:
 # pip install tensorflow
@@ -25,12 +25,14 @@ python -m data.data_loader
 ```
 
 ### With API Keys (fetch 10 years of data):
-```bash
-# Set your keys first
-export EIA_API_KEY="your-eia-key-here"
-export NOAA_TOKEN="your-noaa-token-here"
+Create a `.env` file in the root directory and add your keys:
+```env
+EIA_API_KEY="your-eia-key-here"
+NOAA_TOKEN="your-noaa-token-here"
+```
 
-# Then run — it will auto-fetch and cache
+Then run — it will auto-fetch and cache:
+```bash
 python -m data.data_loader
 ```
 
