@@ -1,7 +1,11 @@
+"""
+Energy Load Forecasting — Configuration
+========================================
+Central config for paths, API keys, hyperparameters, and feature definitions.
+"""
 
 import os
 from pathlib import Path
-from dotenv import load_dotenv
 
 # ─── Project Paths ────────────────────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -22,8 +26,8 @@ MODELS_DIR.mkdir(parents=True, exist_ok=True)
 PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 
 # ─── API Keys (set via environment variables for security) ────────────────────
-# Usage:  Create a .env file with EIA_API_KEY="your-key-here" and NOAA_TOKEN="your-token-here"
-load_dotenv()
+# Usage:  export EIA_API_KEY="your-key-here"
+#         export NOAA_TOKEN="your-token-here"
 EIA_API_KEY = os.environ.get("EIA_API_KEY", "")
 NOAA_TOKEN = os.environ.get("NOAA_TOKEN", "")
 
@@ -77,4 +81,51 @@ FRED_FILES = {
     "real_pce":               "Real Personal Consumption Expenditures.json",
     "construction_spending":  "Total Construction Spending_ Total Construction in the United States.json",
     "unemployment_rate":      "Unemployment Rate.json",
+}
+
+# ─── Modeling Configuration ──────────────────────────────────────────────────
+# Target variable — which FRED series or EIA column to forecast
+# Options: "nat_gas_consumption", "industrial_production", "eia_total_sales"
+TARGET_VARIABLE = "eia_total_sales"
+
+# Train/Test split
+TRAIN_RATIO = 0.8
+
+# Sequence length for deep learning models (months of lookback)
+LOOKBACK_WINDOW = 12
+
+# Random seed for reproducibility
+RANDOM_SEED = 42
+
+# ─── Deep Learning Hyperparameters ───────────────────────────────────────────
+DL_CONFIG = {
+    "lstm": {
+        "units_1": 128,
+        "units_2": 64,
+        "dropout": 0.2,
+        "epochs": 100,
+        "batch_size": 16,
+        "learning_rate": 0.001,
+        "patience": 15,  # early stopping
+    },
+    "cnn": {
+        "filters_1": 64,
+        "filters_2": 32,
+        "kernel_size": 3,
+        "pool_size": 2,
+        "dropout": 0.2,
+        "epochs": 100,
+        "batch_size": 16,
+        "learning_rate": 0.001,
+        "patience": 15,
+    },
+    "gru": {
+        "units_1": 128,
+        "units_2": 64,
+        "dropout": 0.2,
+        "epochs": 100,
+        "batch_size": 16,
+        "learning_rate": 0.001,
+        "patience": 15,
+    },
 }

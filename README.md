@@ -43,3 +43,31 @@ After the first run, data is cached in:
 Subsequent runs load from cache instantly. **Delete these files to force re-fetch.**
 
 ---
+
+## 3. Running Model Training
+
+After data is loaded, you can run the model training orchestrator (`train_model.py`). This script will automatically combine data from FRED, EIA, and NOAA, run feature engineering, train multiple models, and evaluate them.
+
+**Full pipeline including deep learning (~5-10 min):**
+```bash
+python train_model.py --target eia_total_sales
+```
+*(Note: requires `tensorflow` to be installed.)*
+
+**Classical + LightGBM only (Fast, ~1 min):**
+```bash
+python train_model.py --target eia_total_sales --skip-dl
+```
+
+**Quick test with fewer deep learning epochs:**
+```bash
+python train_model.py --target eia_total_sales --quick
+```
+
+### Outputs
+After training, all results are saved in the `results/` directory:
+- `metrics.json` — Evaluation metrics (MAE, RMSE, MAPE, R²) for all models
+- `model_comparison.png` — Horizontal bar chart comparing all models
+- `model_predictions.png` — Actual vs. Predicted plots for the test set
+- `training_history.png` — Loss curves for deep learning models
+- `predictions.csv` — Raw prediction data
