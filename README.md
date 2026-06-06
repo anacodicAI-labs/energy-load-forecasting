@@ -60,12 +60,16 @@ pip install -r requirements.txt
 *(Note: If you wish to run deep learning models locally, you can install TensorFlow manually via `pip install tensorflow`)*
 
 ### 2. Configure API Keys (Optional)
-Create a `.env` file in the root of the project to set up keys for fresh data queries:
+By default, the pipeline queries the live EIA and NOAA APIs to check for fresh data. If a local cache is present, the script compares the API response with the cached version and updates/caches the data only if changes are detected.
+
+Set your keys in a `.env` file in the root of the project:
 
 ```env
 EIA_API_KEY="your-eia-key-here"
 NOAA_TOKEN="your-noaa-token-here"
 ```
+
+*(Note: If API keys are not provided or the request fails, the script will print a warning and fall back to loading from the local cached CSV files automatically).*
 
 ### 3. Pipeline Phases Execution Guide
 The main script `train_model.py` automatically coordinates the execution of all 4 pipeline phases sequentially:
@@ -125,7 +129,7 @@ Configure the orchestrator via the following command line options:
 | :--- | :--- | :--- |
 | `--target` | Target variable to forecast (e.g., `eia_total_sales`, `nat_gas_consumption`) | `eia_total_sales` (from `config.py`) |
 | `--phase` | Specify a standalone phase to run individually (`all`, `data` or `1`, `features` or `2`, `train` or `3`, `eval` or `4`) | `all` |
-| `--use-api` | Force the pipeline to query fresh data from the EIA & NOAA APIs (requires API keys) | `False` |
+| `--skip-api` | Skip live API queries and read directly from local cached files | `False` |
 | `--skip-dl` | Skip training deep learning sequence models (LSTM, CNN, GRU) | `False` |
 | `--quick` | Run deep learning training with fewer epochs (20 epochs) for speed testing | `False` |
 | `--lookback` | Number of historical months (lag steps) to use for sequence models | `12` |
