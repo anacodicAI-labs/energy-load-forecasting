@@ -7,6 +7,13 @@ Central config for paths, API keys, hyperparameters, and feature definitions.
 import os
 from pathlib import Path
 
+# Load environment variables from .env if python-dotenv is installed
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # ─── Project Paths ────────────────────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).resolve().parent
 
