@@ -33,11 +33,17 @@ Usage:
 import argparse
 import json
 import logging
+import pickle
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+class HistoryWrapper:
+    """A wrapper for deep learning history dictionaries to mimic keras History."""
+    def __init__(self, history_dict):
+        self.history = history_dict
 
 # Ensure project root is on path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -377,144 +383,256 @@ def main():
         "--lookback", type=int, default=config.LOOKBACK_WINDOW,
         help="Lookback window for sequence models (default: %(default)s)",
     )
+    parser.add_argument(
+        "--phase", type=str, default="all",
+        choices=["all", "data", "features", "train", "eval", "1", "2", "3", "4"],
+        help="Pipeline phase to run individually (default: all)"
+    )
     args = parser.parse_args()
 
     target_col = args.target
     lookback = args.lookback
+    phase = args.phase.lower()
 
     # ════════════════════════════════════════════════════════════════════════════
     # PHASE 1 — DATA
     # ════════════════════════════════════════════════════════════════════════════
-    log.info("\n" + "█" * 60)
-    log.info("PHASE 1: DATA")
-    log.info("  Load & merge FRED + EIA + NOAA into a clean monthly DataFrame")
-    log.info("█" * 60)
+    run_phase_1 = (phase in ["all", "data", "1"])
+    raw_df = None
 
-    raw_df = load_raw_data(use_api=args.use_api, target_col=target_col)
+    if run_phase_1:
+        log.info("\n" + "█" * 60)
+        log.info("PHASE 1: DATA")
+        log.info("  Load & merge FRED + EIA + NOAA into a clean monthly DataFrame")
+        log.info("█" * 60)
 
-    if target_col not in raw_df.columns:
-        log.error(
-            f"Target '{target_col}' not found in dataset. "
-            f"Available columns: {sorted(raw_df.columns)}"
+        raw_df = load_raw_data(use_api=args.use_api, target_col=target_col)
+
+        if target_col not in raw_df.columns:
+            log.error(
+                f"Target '{target_col}' not found in dataset. "
+                f"Available columns: {sorted(raw_df.columns)}"
+            )
+            sys.exit(1)
+
+        log.info(
+            f"✓ Data loaded: {raw_df.shape[0]} rows × {raw_df.shape[1]} cols "
+            f"({raw_df['date'].min().date()} → {raw_df['date'].max().date()})"
         )
-        sys.exit(1)
 
-    log.info(
-        f"✓ Data loaded: {raw_df.shape[0]} rows × {raw_df.shape[1]} cols "
-        f"({raw_df['date'].min().date()} → {raw_df['date'].max().date()})"
-    )
+        # Save Phase 1 intermediate result
+        raw_df_path = config.PROCESSED_DIR / "merged_raw.csv"
+        raw_df.to_csv(raw_df_path, index=False)
+        log.info(f"Phase 1 output saved to {raw_df_path}")
+
+        if phase in ["data", "1"]:
+            log.info("\n✅ Phase 1 complete! Stopping individually as requested.")
+            return
 
     # ════════════════════════════════════════════════════════════════════════════
     # PHASE 2 — FEATURE ENGINEERING
     # ════════════════════════════════════════════════════════════════════════════
-    log.info("\n" + "█" * 60)
-    log.info("PHASE 2: FEATURE ENGINEERING")
-    log.info("  Temporal · Lag · Rolling · Percent-change features")
-    log.info("█" * 60)
+    run_phase_2 = (phase in ["all", "features", "2"])
+    df = None
 
-    df = apply_feature_engineering(raw_df, target_col=target_col)
+    if run_phase_2:
+        log.info("\n" + "█" * 60)
+        log.info("PHASE 2: FEATURE ENGINEERING")
+        log.info("  Temporal · Lag · Rolling · Percent-change features")
+        log.info("█" * 60)
 
-    log.info(
-        f"✓ Features ready: {df.shape[0]} rows × {df.shape[1]} cols "
-        f"(+{df.shape[1] - raw_df.shape[1]} engineered features)"
-    )
+        if raw_df is None:
+            raw_df_path = config.PROCESSED_DIR / "merged_raw.csv"
+            if not raw_df_path.exists():
+                log.error(f"Required Phase 1 output not found at {raw_df_path}. Run Phase 1 first.")
+                sys.exit(1)
+            log.info(f"Loading Phase 1 raw data from {raw_df_path}...")
+            raw_df = pd.read_csv(raw_df_path)
+            raw_df["date"] = pd.to_datetime(raw_df["date"])
+
+        df = apply_feature_engineering(raw_df, target_col=target_col)
+
+        log.info(
+            f"✓ Features ready: {df.shape[0]} rows × {df.shape[1]} cols "
+            f"(+{df.shape[1] - raw_df.shape[1]} engineered features)"
+        )
+
+        # Save Phase 2 intermediate result
+        features_path = config.PROCESSED_DIR / "features.csv"
+        df.to_csv(features_path, index=False)
+        log.info(f"Phase 2 output saved to {features_path}")
+
+        if phase in ["features", "2"]:
+            log.info("\n✅ Phase 2 complete! Stopping individually as requested.")
+            return
 
     # ════════════════════════════════════════════════════════════════════════════
     # PHASE 3 — TRAINING
     # ════════════════════════════════════════════════════════════════════════════
-    log.info("\n" + "█" * 60)
-    log.info("PHASE 3: TRAINING")
-    log.info("  Ridge · Holt-Winters · SARIMA · LightGBM" +
-             ("" if args.skip_dl else " · LSTM · CNN · GRU"))
-    log.info("█" * 60)
-
-    data = prepare_data(df, target_col, lookback)
-
+    run_phase_3 = (phase in ["all", "train", "3"])
+    data = None
     results = {}
     all_metrics = []
 
-    # ── Classical models ──────────────────────────────────────────────────────
-    lr_result = train_linear_regression(data, target_col)
-    results["Linear Regression (Ridge)"] = lr_result
-    all_metrics.append(lr_result["metrics"])
+    if run_phase_3:
+        log.info("\n" + "█" * 60)
+        log.info("PHASE 3: TRAINING")
+        log.info("  Ridge · Holt-Winters · SARIMA · LightGBM" +
+                 ("" if args.skip_dl else " · LSTM · CNN · GRU"))
+        log.info("█" * 60)
 
-    es_result = train_exponential_smoothing(data, target_col)
-    results[es_result["metrics"]["model"]] = es_result
-    all_metrics.append(es_result["metrics"])
+        if df is None:
+            features_path = config.PROCESSED_DIR / "features.csv"
+            if not features_path.exists():
+                log.error(f"Required Phase 2 output not found at {features_path}. Run Phase 2 first.")
+                sys.exit(1)
+            log.info(f"Loading Phase 2 features from {features_path}...")
+            df = pd.read_csv(features_path)
+            df["date"] = pd.to_datetime(df["date"])
 
-    sarima_result = train_sarima(data, target_col, auto=False)
-    results["SARIMA"] = sarima_result
-    all_metrics.append(sarima_result["metrics"])
+        data = prepare_data(df, target_col, lookback)
 
-    # ── Machine learning ──────────────────────────────────────────────────────
-    lgb_result = train_lightgbm(data, target_col)
-    results["LightGBM"] = lgb_result
-    all_metrics.append(lgb_result["metrics"])
+        # ── Classical models ──────────────────────────────────────────────────────
+        lr_result = train_linear_regression(data, target_col)
+        results["Linear Regression (Ridge)"] = lr_result
+        all_metrics.append(lr_result["metrics"])
 
-    # ── Deep learning (optional) ──────────────────────────────────────────────
-    if not args.skip_dl:
-        dl_configs = config.DL_CONFIG.copy()
-        if args.quick:
-            for model_key in dl_configs:
-                dl_configs[model_key]["epochs"] = 20
-                dl_configs[model_key]["patience"] = 5
+        es_result = train_exponential_smoothing(data, target_col)
+        results[es_result["metrics"]["model"]] = es_result
+        all_metrics.append(es_result["metrics"])
 
-        lstm_result = train_deep_model(
-            LSTMModel, "LSTM", data, target_col, dl_configs["lstm"]
-        )
-        if lstm_result:
-            results["LSTM"] = lstm_result
-            all_metrics.append(lstm_result["metrics"])
+        sarima_result = train_sarima(data, target_col, auto=False)
+        results["SARIMA"] = sarima_result
+        all_metrics.append(sarima_result["metrics"])
 
-        cnn_result = train_deep_model(
-            CNNModel, "CNN", data, target_col, dl_configs["cnn"]
-        )
-        if cnn_result:
-            results["CNN"] = cnn_result
-            all_metrics.append(cnn_result["metrics"])
+        # ── Machine learning ──────────────────────────────────────────────────────
+        lgb_result = train_lightgbm(data, target_col)
+        results["LightGBM"] = lgb_result
+        all_metrics.append(lgb_result["metrics"])
 
-        gru_result = train_deep_model(
-            GRUModel, "GRU", data, target_col, dl_configs["gru"]
-        )
-        if gru_result:
-            results["GRU"] = gru_result
-            all_metrics.append(gru_result["metrics"])
+        # ── Deep learning (optional) ──────────────────────────────────────────────
+        if not args.skip_dl:
+            dl_configs = config.DL_CONFIG.copy()
+            if args.quick:
+                for model_key in dl_configs:
+                    dl_configs[model_key]["epochs"] = 20
+                    dl_configs[model_key]["patience"] = 5
 
-    log.info(f"✓ Training complete: {len(results)} model(s) trained")
+            lstm_result = train_deep_model(
+                LSTMModel, "LSTM", data, target_col, dl_configs["lstm"]
+            )
+            if lstm_result:
+                results["LSTM"] = lstm_result
+                all_metrics.append(lstm_result["metrics"])
+
+            cnn_result = train_deep_model(
+                CNNModel, "CNN", data, target_col, dl_configs["cnn"]
+            )
+            if cnn_result:
+                results["CNN"] = cnn_result
+                all_metrics.append(cnn_result["metrics"])
+
+            gru_result = train_deep_model(
+                GRUModel, "GRU", data, target_col, dl_configs["gru"]
+            )
+            if gru_result:
+                results["GRU"] = gru_result
+                all_metrics.append(gru_result["metrics"])
+
+        log.info(f"✓ Training complete: {len(results)} model(s) trained")
+
+        # Save Phase 3 output bundle
+        # Strip unpickleable components like Keras model instance to allow clean serialization
+        pickleable_results = {}
+        for name, result in results.items():
+            if result is None:
+                continue
+            p_res = {
+                "predictions": result["predictions"],
+                "metrics": result["metrics"]
+            }
+            if "y_true" in result:
+                p_res["y_true"] = result["y_true"]
+            if "importance" in result:
+                p_res["importance"] = result["importance"]
+            if "history" in result and result["history"]:
+                hist_dict = result["history"].history if hasattr(result["history"], "history") else result["history"]
+                p_res["history"] = HistoryWrapper(hist_dict)
+            pickleable_results[name] = p_res
+
+        training_bundle = {
+            "results": pickleable_results,
+            "all_metrics": all_metrics,
+            "dates_test": data["dates_test"],
+            "y_test": data["y_test"]
+        }
+        bundle_path = config.PROCESSED_DIR / "training_bundle.pkl"
+        with open(bundle_path, "wb") as f:
+            pickle.dump(training_bundle, f)
+        log.info(f"Phase 3 output saved to {bundle_path}")
+
+        if phase in ["train", "3"]:
+            log.info("\n✅ Phase 3 complete! Stopping individually as requested.")
+            return
 
     # ════════════════════════════════════════════════════════════════════════════
     # PHASE 4 — EVALUATION
     # ════════════════════════════════════════════════════════════════════════════
-    log.info("\n" + "█" * 60)
-    log.info("PHASE 4: EVALUATION")
-    log.info("  Metrics · Comparison plots · Predictions CSV")
-    log.info("█" * 60)
+    run_phase_4 = (phase in ["all", "eval", "4"])
 
-    # Compare all models
-    compare_models(all_metrics)
+    if run_phase_4:
+        log.info("\n" + "█" * 60)
+        log.info("PHASE 4: EVALUATION")
+        log.info("  Metrics · Comparison plots · Predictions CSV")
+        log.info("█" * 60)
 
-    # Save metrics JSON
-    metrics_path = config.RESULTS_DIR / "metrics.json"
-    with open(metrics_path, "w") as f:
-        json.dump(all_metrics, f, indent=2)
-    log.info(f"Metrics saved → {metrics_path}")
+        # Load from bundle if running Phase 4 standalone, else use in-memory values
+        if not results:
+            bundle_path = config.PROCESSED_DIR / "training_bundle.pkl"
+            if not bundle_path.exists():
+                log.error(f"Required Phase 3 output not found at {bundle_path}. Run Phase 3 first.")
+                sys.exit(1)
+            log.info(f"Loading Phase 3 training results from {bundle_path}...")
+            with open(bundle_path, "rb") as f:
+                bundle = pickle.load(f)
+            results = bundle["results"]
+            all_metrics = bundle["all_metrics"]
+            dates_test = bundle["dates_test"]
+            y_test = bundle["y_test"]
+        else:
+            dates_test = data["dates_test"]
+            y_test = data["y_test"]
 
-    # Generate plots
-    plot_comparison_bar(all_metrics, config.RESULTS_DIR)
-    plot_training_history(results, config.RESULTS_DIR)
-    plot_predictions(results, data["dates_test"], target_col, config.RESULTS_DIR)
+        # Compare all models
+        compare_models(all_metrics)
 
-    # Save predictions CSV
-    pred_path = config.RESULTS_DIR / "predictions.csv"
-    pred_df = pd.DataFrame({"date": data["dates_test"].values})
-    for name, result in results.items():
-        if result and "y_true" not in result:
-            pred_df[name] = result["predictions"][: len(pred_df)]
-    pred_df["actual"] = data["y_test"].values
-    pred_df.to_csv(pred_path, index=False)
-    log.info(f"Predictions saved → {pred_path}")
+        # Save metrics JSON
+        metrics_path = config.RESULTS_DIR / "metrics.json"
+        with open(metrics_path, "w") as f:
+            json.dump(all_metrics, f, indent=2)
+        log.info(f"Metrics saved → {metrics_path}")
 
-    log.info("\n✅ All 4 phases complete! Results in: " + str(config.RESULTS_DIR))
+        # Generate plots
+        plot_comparison_bar(all_metrics, config.RESULTS_DIR)
+        plot_training_history(results, config.RESULTS_DIR)
+        plot_predictions(results, dates_test, target_col, config.RESULTS_DIR)
+
+        # Save predictions CSV
+        pred_path = config.RESULTS_DIR / "predictions.csv"
+        # Extract date values (ensuring it is cast correctly if series indices are different)
+        date_vals = dates_test.values if hasattr(dates_test, "values") else dates_test
+        pred_df = pd.DataFrame({"date": date_vals})
+        for name, result in results.items():
+            if result and "y_true" not in result:
+                pred_df[name] = result["predictions"][: len(pred_df)]
+        
+        # Ensure y_test is values array
+        actual_vals = y_test.values if hasattr(y_test, "values") else y_test
+        pred_df["actual"] = actual_vals
+        pred_df.to_csv(pred_path, index=False)
+        log.info(f"Predictions saved → {pred_path}")
+
+        log.info("\n✅ All 4 phases complete! Results in: " + str(config.RESULTS_DIR))
 
 
 if __name__ == "__main__":
