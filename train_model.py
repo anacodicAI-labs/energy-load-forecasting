@@ -1,18 +1,33 @@
 """
 Energy Load Forecasting — Training Orchestrator
 ==================================================
-Runs all models (classical + deep learning), compares results,
-and produces a unified evaluation report.
+Runs the full 4-stage pipeline:
+
+  PHASE 1 — DATA
+      Load and merge FRED + EIA + NOAA into a clean monthly DataFrame.
+
+  PHASE 2 — FEATURE ENGINEERING
+      Apply temporal, lag, rolling, and percent-change features.
+
+  PHASE 3 — TRAINING
+      Train all models: Ridge, Holt-Winters, SARIMA, LightGBM
+      (and optionally LSTM, CNN, GRU on Colab / with TensorFlow).
+
+  PHASE 4 — EVALUATION
+      Compute metrics, generate plots, save predictions CSV.
 
 Usage:
-    # With local data only (FRED as target):
-    python train_model.py --target nat_gas_consumption
+    # Classical + LightGBM only (no TensorFlow required):
+    python train_model.py --target eia_total_sales --skip-dl
 
-    # With API data (full EIA + NOAA):
+    # Full pipeline with deep learning (requires TensorFlow):
+    python train_model.py --target eia_total_sales
+
+    # Fetch fresh data from EIA & NOAA APIs:
     python train_model.py --target eia_total_sales --use-api
 
-    # Quick test with fewer epochs:
-    python train_model.py --target nat_gas_consumption --quick
+    # Quick test with fewer DL epochs:
+    python train_model.py --target eia_total_sales --quick
 """
 
 import argparse
@@ -28,7 +43,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import config
-from data.data_preprocessing import build_dataset
+from data.data_preprocessing import load_raw_data, apply_feature_engineering
 from models.classical_models import (
     LinearRegressionModel,
     ExponentialSmoothingModel,
@@ -367,72 +382,83 @@ def main():
     target_col = args.target
     lookback = args.lookback
 
-    # ── 1. Build Dataset ──
+    # ════════════════════════════════════════════════════════════════════════════
+    # PHASE 1 — DATA
+    # ════════════════════════════════════════════════════════════════════════════
     log.info("\n" + "█" * 60)
-    log.info("PHASE 1: DATA PIPELINE")
+    log.info("PHASE 1: DATA")
+    log.info("  Load & merge FRED + EIA + NOAA into a clean monthly DataFrame")
     log.info("█" * 60)
 
-    df = build_dataset(use_api=args.use_api, target_col=target_col)
+    raw_df = load_raw_data(use_api=args.use_api, target_col=target_col)
 
-    if target_col not in df.columns:
+    if target_col not in raw_df.columns:
         log.error(
             f"Target '{target_col}' not found in dataset. "
-            f"Available columns: {sorted(df.columns)}"
+            f"Available columns: {sorted(raw_df.columns)}"
         )
         sys.exit(1)
 
-    # ── 2. Prepare Data ──
+    log.info(
+        f"✓ Data loaded: {raw_df.shape[0]} rows × {raw_df.shape[1]} cols "
+        f"({raw_df['date'].min().date()} → {raw_df['date'].max().date()})"
+    )
+
+    # ════════════════════════════════════════════════════════════════════════════
+    # PHASE 2 — FEATURE ENGINEERING
+    # ════════════════════════════════════════════════════════════════════════════
     log.info("\n" + "█" * 60)
-    log.info("PHASE 2: DATA PREPARATION")
+    log.info("PHASE 2: FEATURE ENGINEERING")
+    log.info("  Temporal · Lag · Rolling · Percent-change features")
+    log.info("█" * 60)
+
+    df = apply_feature_engineering(raw_df, target_col=target_col)
+
+    log.info(
+        f"✓ Features ready: {df.shape[0]} rows × {df.shape[1]} cols "
+        f"(+{df.shape[1] - raw_df.shape[1]} engineered features)"
+    )
+
+    # ════════════════════════════════════════════════════════════════════════════
+    # PHASE 3 — TRAINING
+    # ════════════════════════════════════════════════════════════════════════════
+    log.info("\n" + "█" * 60)
+    log.info("PHASE 3: TRAINING")
+    log.info("  Ridge · Holt-Winters · SARIMA · LightGBM" +
+             ("" if args.skip_dl else " · LSTM · CNN · GRU"))
     log.info("█" * 60)
 
     data = prepare_data(df, target_col, lookback)
 
-    # ── 3. Train Classical Models ──
-    log.info("\n" + "█" * 60)
-    log.info("PHASE 3: CLASSICAL MODELS")
-    log.info("█" * 60)
-
     results = {}
     all_metrics = []
 
-    # Linear Regression
+    # ── Classical models ──────────────────────────────────────────────────────
     lr_result = train_linear_regression(data, target_col)
     results["Linear Regression (Ridge)"] = lr_result
     all_metrics.append(lr_result["metrics"])
 
-    # Exponential Smoothing
     es_result = train_exponential_smoothing(data, target_col)
     results[es_result["metrics"]["model"]] = es_result
     all_metrics.append(es_result["metrics"])
 
-    # SARIMA
     sarima_result = train_sarima(data, target_col, auto=False)
     results["SARIMA"] = sarima_result
     all_metrics.append(sarima_result["metrics"])
 
-    # ── 3.5. Train Machine Learning Models (LightGBM) ──
-    log.info("\n" + "█" * 60)
-    log.info("PHASE 3.5: MACHINE LEARNING MODELS")
-    log.info("█" * 60)
-
+    # ── Machine learning ──────────────────────────────────────────────────────
     lgb_result = train_lightgbm(data, target_col)
     results["LightGBM"] = lgb_result
     all_metrics.append(lgb_result["metrics"])
 
-    # ── 4. Train Deep Learning Models ──
+    # ── Deep learning (optional) ──────────────────────────────────────────────
     if not args.skip_dl:
-        log.info("\n" + "█" * 60)
-        log.info("PHASE 4: DEEP LEARNING MODELS")
-        log.info("█" * 60)
-
         dl_configs = config.DL_CONFIG.copy()
         if args.quick:
             for model_key in dl_configs:
                 dl_configs[model_key]["epochs"] = 20
                 dl_configs[model_key]["patience"] = 5
 
-        # LSTM
         lstm_result = train_deep_model(
             LSTMModel, "LSTM", data, target_col, dl_configs["lstm"]
         )
@@ -440,7 +466,6 @@ def main():
             results["LSTM"] = lstm_result
             all_metrics.append(lstm_result["metrics"])
 
-        # CNN
         cnn_result = train_deep_model(
             CNNModel, "CNN", data, target_col, dl_configs["cnn"]
         )
@@ -448,7 +473,6 @@ def main():
             results["CNN"] = cnn_result
             all_metrics.append(cnn_result["metrics"])
 
-        # GRU
         gru_result = train_deep_model(
             GRUModel, "GRU", data, target_col, dl_configs["gru"]
         )
@@ -456,26 +480,31 @@ def main():
             results["GRU"] = gru_result
             all_metrics.append(gru_result["metrics"])
 
-    # ── 5. Summary & Visualization ──
+    log.info(f"✓ Training complete: {len(results)} model(s) trained")
+
+    # ════════════════════════════════════════════════════════════════════════════
+    # PHASE 4 — EVALUATION
+    # ════════════════════════════════════════════════════════════════════════════
     log.info("\n" + "█" * 60)
-    log.info("PHASE 5: EVALUATION & VISUALIZATION")
+    log.info("PHASE 4: EVALUATION")
+    log.info("  Metrics · Comparison plots · Predictions CSV")
     log.info("█" * 60)
 
     # Compare all models
-    metrics_df = compare_models(all_metrics)
+    compare_models(all_metrics)
 
-    # Save metrics
+    # Save metrics JSON
     metrics_path = config.RESULTS_DIR / "metrics.json"
     with open(metrics_path, "w") as f:
         json.dump(all_metrics, f, indent=2)
-    log.info(f"Metrics saved to {metrics_path}")
+    log.info(f"Metrics saved → {metrics_path}")
 
     # Generate plots
     plot_comparison_bar(all_metrics, config.RESULTS_DIR)
     plot_training_history(results, config.RESULTS_DIR)
     plot_predictions(results, data["dates_test"], target_col, config.RESULTS_DIR)
 
-    # Save predictions
+    # Save predictions CSV
     pred_path = config.RESULTS_DIR / "predictions.csv"
     pred_df = pd.DataFrame({"date": data["dates_test"].values})
     for name, result in results.items():
@@ -483,9 +512,9 @@ def main():
             pred_df[name] = result["predictions"][: len(pred_df)]
     pred_df["actual"] = data["y_test"].values
     pred_df.to_csv(pred_path, index=False)
-    log.info(f"Predictions saved to {pred_path}")
+    log.info(f"Predictions saved → {pred_path}")
 
-    log.info("\n✅ Training complete! Check results in: " + str(config.RESULTS_DIR))
+    log.info("\n✅ All 4 phases complete! Results in: " + str(config.RESULTS_DIR))
 
 
 if __name__ == "__main__":

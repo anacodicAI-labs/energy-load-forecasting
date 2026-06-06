@@ -1,11 +1,21 @@
 """
 Energy Load Forecasting — Data Preprocessing
 ===============================================
-Merges all raw data sources (FRED, EIA, NOAA) into a single
-monthly DataFrame and applies feature engineering.
+Provides two distinct pipeline stages:
+
+  1. load_raw_data(use_api, target_col)
+       Loads and merges FRED + EIA + NOAA into a clean monthly DataFrame.
+       No feature engineering is applied here.
+
+  2. apply_feature_engineering(df, target_col)
+       Takes the merged raw DataFrame and produces temporal, lag, rolling,
+       and percent-change features, then drops initial NaN rows.
+
+  build_dataset()  — thin wrapper that calls both stages sequentially
+                     (retained for backward compatibility with Colab notebook).
 
 Called by train_model.py via:
-    from data.data_preprocessing import build_dataset
+    from data.data_preprocessing import load_raw_data, apply_feature_engineering
 """
 
 import logging
@@ -143,33 +153,37 @@ def _aggregate_noaa(df: pd.DataFrame) -> pd.DataFrame:
 # Main Build Function
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def build_dataset(
+# ═══════════════════════════════════════════════════════════════════════════════
+# STAGE 1 — Data Loading & Merging
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def load_raw_data(
     use_api: bool = False,
     target_col: str = None,
 ) -> pd.DataFrame:
     """
-    Build the full merged dataset for modelling.
+    STAGE 1: Load and merge all raw data sources.
 
-    Steps:
-        1. Load FRED macro data (always available locally)
-        2. Load EIA electricity data (API or local)
-        3. Load NOAA weather data (API or local)
-        4. Merge all on monthly date
-        5. Apply feature engineering
-        6. Drop initial NaN rows from lagging/rolling
+    Loads FRED macroeconomic indicators, EIA electricity retail-sales data,
+    and NOAA weather observations. Merges them into a single monthly DataFrame
+    aligned on 'date'. Validates that the target column is present and drops
+    any rows where the target is NaN.
+
+    No feature engineering is applied here — the returned DataFrame contains
+    only the original source columns.
 
     Parameters
     ----------
     use_api : bool
-        If True, fetch EIA + NOAA from APIs (requires keys).
-        If False, use local/cached files.
+        If True, fetch EIA + NOAA from live APIs (requires API keys in .env).
+        If False, use local/cached CSV files (default).
     target_col : str
-        Target variable name.  Used for lag/rolling feature engineering.
+        Target variable to forecast. Used for NaN-target validation.
         Defaults to config.TARGET_VARIABLE.
 
     Returns
     -------
-    pd.DataFrame — clean, feature-enriched monthly DataFrame
+    pd.DataFrame — clean, merged monthly DataFrame (no engineered features)
     """
     target_col = target_col or config.TARGET_VARIABLE
 
@@ -191,7 +205,6 @@ def build_dataset(
             log.info("Fetching EIA data from API...")
             raw_eia = fetch_eia_data()
         else:
-            # Try cached first, then fall back to local
             cache = config.PROCESSED_DIR / "eia_cached.csv"
             if cache.exists():
                 log.info(f"Loading cached EIA data from {cache}")
@@ -247,42 +260,109 @@ def build_dataset(
     if len(merged) < before:
         log.info(f"Dropped {before - len(merged)} rows with NaN target.")
 
-    # ── 5. Feature Engineering ────────────────────────────────────────────────
-    log.info("Applying feature engineering...")
+    log.info(
+        f"Raw dataset: {merged.shape[0]} rows × {merged.shape[1]} cols, "
+        f"date range: {merged['date'].min()} → {merged['date'].max()}"
+    )
+    return merged
 
-    # Temporal features (month, quarter, sin/cos, seasonal flags)
-    merged = add_temporal_features(merged)
 
-    # Lag features on the target
-    merged = add_lag_features(merged, target_col)
+# ═══════════════════════════════════════════════════════════════════════════════
+# STAGE 2 — Feature Engineering
+# ═══════════════════════════════════════════════════════════════════════════════
 
-    # Rolling statistics on the target
-    merged = add_rolling_features(merged, target_col)
+def apply_feature_engineering(
+    df: pd.DataFrame,
+    target_col: str = None,
+) -> pd.DataFrame:
+    """
+    STAGE 2: Apply all feature engineering transforms to the merged DataFrame.
 
-    # Percent-change for key economic indicators
+    Produces:
+      - Temporal features: month, quarter, year, cyclical sin/cos encodings,
+        seasonal flags (is_summer, is_winter)
+      - Lag features: target at t-1, t-2, t-3, t-6, t-12
+      - Rolling features: rolling mean and std over 3, 6, 12-month windows
+      - Percent-change features: MoM, QoQ, YoY change for economic indicators
+
+    Then drops the first rows made NaN by lag creation (up to lag-12 window)
+    and replaces infinities introduced by percent-change calculations.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Clean merged DataFrame as returned by load_raw_data().
+    target_col : str
+        Target variable name. Defaults to config.TARGET_VARIABLE.
+
+    Returns
+    -------
+    pd.DataFrame — fully feature-enriched DataFrame ready for modelling
+    """
+    target_col = target_col or config.TARGET_VARIABLE
+    df = df.copy()
+
+    log.info(f"Input shape: {df.shape[0]} rows × {df.shape[1]} cols")
+
+    # ── Temporal features ─────────────────────────────────────────────────────
+    df = add_temporal_features(df)
+    log.info(f"After temporal features: {df.shape[1]} cols")
+
+    # ── Lag features ──────────────────────────────────────────────────────────
+    df = add_lag_features(df, target_col)
+    log.info(f"After lag features: {df.shape[1]} cols")
+
+    # ── Rolling statistics ────────────────────────────────────────────────────
+    df = add_rolling_features(df, target_col)
+    log.info(f"After rolling features: {df.shape[1]} cols")
+
+    # ── Percent-change for economic indicators ────────────────────────────────
     econ_cols = [
         col for col in [
             "real_gdp", "cpi_energy", "crude_oil_wti", "nat_gas_price",
             "industrial_production", "unemployment_rate", "real_pce",
         ]
-        if col in merged.columns
+        if col in df.columns
     ]
     if econ_cols:
-        merged = add_pct_change_features(merged, econ_cols)
+        df = add_pct_change_features(df, econ_cols)
+        log.info(f"After pct-change features ({len(econ_cols)} indicators): {df.shape[1]} cols")
 
-    # ── 6. Final Cleanup ──────────────────────────────────────────────────────
-    # Drop the first few rows that are NaN due to lagging (up to max lag = 12)
-    merged = merged.dropna(subset=[f"{target_col}_lag12"]).reset_index(drop=True)
+    # ── Final cleanup ─────────────────────────────────────────────────────────
+    # Drop first rows that are NaN because of the lag-12 window
+    before = len(df)
+    df = df.dropna(subset=[f"{target_col}_lag12"]).reset_index(drop=True)
+    log.info(f"Dropped {before - len(df)} initial rows (lag-12 warm-up)")
 
-    # Replace any remaining infinities from pct_change
-    merged = merged.replace([np.inf, -np.inf], np.nan)
+    # Replace any infinities from pct_change divisions
+    df = df.replace([np.inf, -np.inf], np.nan)
 
     log.info(
-        f"Final dataset: {merged.shape[0]} rows × {merged.shape[1]} cols, "
-        f"date range: {merged['date'].min()} → {merged['date'].max()}"
+        f"Final feature set: {df.shape[0]} rows × {df.shape[1]} cols, "
+        f"date range: {df['date'].min()} → {df['date'].max()}"
     )
+    return df
 
-    return merged
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Backward-Compat Wrapper
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def build_dataset(
+    use_api: bool = False,
+    target_col: str = None,
+) -> pd.DataFrame:
+    """
+    Convenience wrapper: runs Stage 1 (load_raw_data) then Stage 2
+    (apply_feature_engineering) in sequence.
+
+    Retained for backward compatibility with the Colab notebook and any
+    scripts that imported build_dataset directly.
+    """
+    target_col = target_col or config.TARGET_VARIABLE
+    df = load_raw_data(use_api=use_api, target_col=target_col)
+    df = apply_feature_engineering(df, target_col=target_col)
+    return df
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -290,10 +370,13 @@ def build_dataset(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
-    df = build_dataset(use_api=False, target_col="nat_gas_consumption")
-    print(f"\nShape: {df.shape}")
-    print(f"Columns: {sorted(df.columns)}")
+    raw = load_raw_data(use_api=False, target_col="nat_gas_consumption")
+    print(f"\nRaw shape: {raw.shape}")
+
+    featured = apply_feature_engineering(raw, target_col="nat_gas_consumption")
+    print(f"Featured shape: {featured.shape}")
+    print(f"Columns: {sorted(featured.columns)}")
     print(f"\nFirst 5 rows:")
-    print(df.head())
+    print(featured.head())
     print(f"\nTarget stats:")
-    print(df["nat_gas_consumption"].describe())
+    print(featured["nat_gas_consumption"].describe())
