@@ -67,12 +67,28 @@ EIA_API_KEY="your-eia-key-here"
 NOAA_TOKEN="your-noaa-token-here"
 ```
 
+### 3. Pipeline Phases Execution Guide
+The main script `train_model.py` automatically coordinates the execution of all 4 pipeline phases sequentially:
+
+1. **PHASE 1: DATA**
+   * **What it does**: Queries/loads raw FRED, EIA, and NOAA source files and merges them.
+   * **Output**: Saves the raw merged DataFrame to `data/processed/merged_raw.csv`.
+2. **PHASE 2: FEATURE ENGINEERING**
+   * **What it does**: Computes chronological lag features, rolling statistics, and temporal encodings.
+   * **Output**: Saves the fully feature-engineered DataFrame to `data/processed/features.csv`.
+3. **PHASE 3: TRAINING**
+   * **What it does**: Splits data into train/test sets and fits all selected forecasting models.
+   * **Output**: Trains classical, ML (LightGBM), and deep learning sequence models (LSTM, CNN, GRU).
+4. **PHASE 4: EVALUATION**
+   * **What it does**: Computes prediction metrics (MAE, RMSE, R²) and plots validation curves.
+   * **Output**: Saves metrics to `results/metrics.json` and prediction CSVs/plots to `results/`.
+
 ---
 
 ## 🚀 Running the Pipeline
 
 ### Option A: Local Run (Classical & LightGBM only)
-To run the pipeline rapidly (~1 min) without TensorFlow:
+To execute all 4 phases sequentially on your local machine (skipping deep learning models to avoid local TensorFlow dependency issues):
 ```bash
 python train_model.py --target eia_total_sales --skip-dl
 ```
