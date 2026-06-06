@@ -12,10 +12,10 @@ The forecasting orchestrator (`train_model.py`) runs in four clearly defined, lo
 
 ```mermaid
 graph TD
-    A[Raw Source Data<br>FRED + EIA + NOAA] -->|Phase 1: DATA| B[Merged Raw DataFrame<br>merged_raw.csv]
-    B -->|Phase 2: FEATURE ENGINEERING| C[Feature-Engineered DataFrame<br>features.csv]
-    C -->|Phase 3: TRAINING| D[Model Suite<br>Ridge, Holt-Winters, SARIMA, LightGBM, LSTM, CNN, GRU]
-    D -->|Phase 4: EVALUATION| E[Outputs & Visualizations<br>metrics.json, predictions.csv, plots]
+    A["Raw Source Data (FRED, EIA, NOAA)"] -->|Phase 1: DATA| B["Merged Raw DataFrame (merged_raw.csv)"]
+    B -->|Phase 2: FEATURE ENGINEERING| C["Feature-Engineered DataFrame (features.csv)"]
+    C -->|Phase 3: TRAINING| D["Model Suite (Ridge, Holt-Winters, SARIMA, LightGBM, LSTM, CNN, GRU)"]
+    D -->|Phase 4: EVALUATION| E["Outputs and Visualizations (metrics.json, predictions.csv, plots)"]
 ```
 
 ### 1. PHASE 1  DATA (`load_raw_data`)
