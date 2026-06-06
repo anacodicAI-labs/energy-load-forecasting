@@ -1,73 +1,75 @@
-## 1. One-Time Setup (venv + dependencies)
+# ⚡ Energy Load Forecasting
+
+A comprehensive end-to-end framework for forecasting energy load and consumption. This project integrates multiple data sources (FRED, EIA, NOAA), implements robust temporal, lag, and rolling features, and evaluates models ranging from classical time-series to deep learning sequence models.
+
+
+
+## 🛠️ Installation & Setup
+
+### 1. Local Environment Setup
+
+Create a virtual environment and install the required dependencies:
 
 ```bash
 # Create virtual environment
 python3 -m venv .venv
 
-# Activate it
+# Activate the virtual environment
 source .venv/bin/activate
 
 # Install dependencies
-pip install pandas numpy matplotlib scikit-learn statsmodels requests python-dotenv
-
-# (Optional) For deep learning models later:
-# pip install tensorflow
+pip install -r requirements.txt
 ```
 
+*(Note: TensorFlow is omitted from the default local environment requirements to prevent local installation issues. If you wish to run deep learning models locally, you can install TensorFlow via `pip install tensorflow`).*
 
-## 2. Running `data_loader.py` Independently
+### 2. Configure API Keys (Optional)
 
-**What it does:** Loads all 3 raw data sources (FRED, EIA, NOAA) and prints summaries.
+Create a `.env` file in the root of the project:
 
-```bash
-# Run it
-python -m data.data_loader
-```
-
-### With API Keys (fetch 10 years of data):
-Create a `.env` file in the root directory and add your keys:
 ```env
 EIA_API_KEY="your-eia-key-here"
 NOAA_TOKEN="your-noaa-token-here"
 ```
 
-Then run — it will auto-fetch and cache:
-```bash
-python -m data.data_loader
-```
-
-After the first run, data is cached in:
-- `data/processed/eia_cached.csv`
-- `data/processed/noaa_cached.csv`
-
-Subsequent runs load from cache instantly. **Delete these files to force re-fetch.**
+If these keys are provided, running the data pipeline with `--use-api` will fetch fresh 10-year historical data and cache it locally.
 
 ---
 
-## 3. Running Model Training
+## 🚀 Running the Pipeline
 
-After data is loaded, you can run the model training orchestrator (`train_model.py`). This script will automatically combine data from FRED, EIA, and NOAA, run feature engineering, train multiple models, and evaluate them.
+### Option A: Local Run (Classical & LightGBM)
+If TensorFlow is not installed locally, or to get fast results (~1 min), skip the deep learning models:
 
-**Full pipeline including deep learning (~5-10 min):**
-```bash
-python train_model.py --target eia_total_sales
-```
-*(Note: requires `tensorflow` to be installed.)*
-
-**Classical + LightGBM only (Fast, ~1 min):**
 ```bash
 python train_model.py --target eia_total_sales --skip-dl
 ```
 
-**Quick test with fewer deep learning epochs:**
-```bash
-python train_model.py --target eia_total_sales --quick
-```
+### Option B: Cloud Run (Full Pipeline with Deep Learning)
+For training deep learning models (LSTM, CNN, GRU) with GPU acceleration, use Google Colab:
 
-### Outputs
-After training, all results are saved in the `results/` directory:
-- `metrics.json` — Evaluation metrics (MAE, RMSE, MAPE, R²) for all models
-- `model_comparison.png` — Horizontal bar chart comparing all models
-- `model_predictions.png` — Actual vs. Predicted plots for the test set
-- `training_history.png` — Loss curves for deep learning models
-- `predictions.csv` — Raw prediction data
+1. Open **[colab_notebook.ipynb]in Colab.
+2. Clone the repository or upload your zipped project folder.
+3. Run the notebook cells to train all 7 models.
+4. Download the compiled `results/` archive automatically.
+
+### Command-Line Arguments for `train_model.py`
+
+| Argument | Description | Default |
+| :--- | :--- | :--- |
+| `--target` | Target column to forecast (e.g., `eia_total_sales`, `nat_gas_consumption`) | *Required* |
+| `--use-api` | Force pipeline to fetch fresh data from EIA and NOAA APIs | `False` |
+| `--skip-dl` | Skip training LSTM, CNN, and GRU models | `False` |
+| `--quick` | Run deep learning models with fewer epochs for speed testing | `False` |
+| `--lookback` | Number of historical months/steps to use for sequence models | `12` |
+
+---
+
+## 📊 Outputs & Results
+
+All training outputs are compiled into the `results/` folder:
+- **`metrics.json`**: Evaluation metrics (MAE, RMSE, MAPE, R²) sorted by performance.
+- **`predictions.csv`**: Actual values and model-by-model forecasts.
+- **`model_comparison.png`**: Visual comparison of model performance.
+- **`model_predictions.png`**: Actual vs. Predicted curves for test set validation.
+- **`training_history.png`**: Neural network loss and validation loss curves.
