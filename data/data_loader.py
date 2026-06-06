@@ -32,6 +32,48 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 
+def compare_and_update_cache(new_df: pd.DataFrame, cache_path: Path) -> pd.DataFrame:
+    """
+    Compare a freshly fetched DataFrame with the existing cache.
+    Saves and updates the cache if differences are found.
+    """
+    if not cache_path.exists():
+        new_df.to_csv(cache_path, index=False)
+        log.info(f"Created new cache at {cache_path} with {len(new_df)} rows.")
+        return new_df
+
+    try:
+        old_df = pd.read_csv(cache_path)
+    except Exception as e:
+        log.warning(f"Could not read existing cache file {cache_path} ({e}). Overwriting it.")
+        new_df.to_csv(cache_path, index=False)
+        return new_df
+
+    # Align data types for robust comparison
+    new_clean = new_df.copy()
+    old_clean = old_df.copy()
+    for df in [new_clean, old_clean]:
+        for col in ["date", "period"]:
+            if col in df.columns:
+                df[col] = df[col].astype(str)
+
+    # Simple comparison
+    if new_clean.shape == old_clean.shape and new_clean.equals(old_clean):
+        log.info(f"No changes detected compared to existing cache at {cache_path}.")
+        return old_df
+
+    log.info(f"New data detected! Updating cache at {cache_path}...")
+    log.info(f"  Old shape: {old_df.shape} | New shape: {new_df.shape}")
+    rows_added = len(new_df) - len(old_df)
+    if rows_added > 0:
+        log.info(f"  → Added {rows_added} new records.")
+    elif rows_added < 0:
+        log.info(f"  → Shape changed, removed/shifted {-rows_added} records.")
+
+    new_df.to_csv(cache_path, index=False)
+    return new_df
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 1. EIA API — Electricity Retail Sales (Monthly)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -43,6 +85,7 @@ def fetch_eia_data(
     sectors: list = None,
     data_cols: list = None,
     cache_path: Optional[Path] = None,
+    force_fetch: bool = True,
 ) -> pd.DataFrame:
     """
     Fetch monthly electricity retail-sales data from the EIA v2 API.
@@ -57,66 +100,75 @@ def fetch_eia_data(
     sectors = sectors or config.EIA_SECTORS
     data_cols = data_cols or config.EIA_DATA_COLS
 
-    if not api_key:
-        raise ValueError(
-            "EIA API key not set. Export EIA_API_KEY or pass api_key argument."
-        )
-
-    # Check cache first
     if cache_path is None:
         cache_path = config.PROCESSED_DIR / "eia_cached.csv"
-    if cache_path.exists():
-        log.info(f"Loading cached EIA data from {cache_path}")
+
+    # If cache exists and force_fetch is False, skip API entirely
+    if not force_fetch and cache_path.exists():
+        log.info(f"Loading cached EIA data directly from {cache_path}")
         return pd.read_csv(cache_path)
 
-    log.info(f"Fetching EIA data: {start} → {end}, sectors={sectors}")
+    # Check key before calling API
+    if not api_key:
+        log.warning("EIA API key not set. Falling back to cached data.")
+        if cache_path.exists():
+            return pd.read_csv(cache_path)
+        raise ValueError(
+            "EIA API key not set and no cached data is available."
+        )
 
-    all_rows = []
-    offset = 0
-    page_size = 5000  # EIA max per request
+    log.info(f"Checking EIA API for updates: {start} → {end}, sectors={sectors}")
 
-    while True:
-        # Build URL manually to support repeated keys
-        url = config.EIA_BASE_URL + f"?api_key={api_key}"
-        url += f"&frequency={config.EIA_FREQUENCY}"
-        url += f"&start={start}&end={end}"
-        url += f"&offset={offset}&length={page_size}"
-        url += "&sort[0][column]=period&sort[0][direction]=asc"
+    try:
+        all_rows = []
+        offset = 0
+        page_size = 5000  # EIA max per request
 
-        for col in data_cols:
-            url += f"&data[]={col}"
+        while True:
+            # Build URL manually to support repeated keys
+            url = config.EIA_BASE_URL + f"?api_key={api_key}"
+            url += f"&frequency={config.EIA_FREQUENCY}"
+            url += f"&start={start}&end={end}"
+            url += f"&offset={offset}&length={page_size}"
+            url += "&sort[0][column]=period&sort[0][direction]=asc"
 
-        for sec in sectors:
-            url += f"&facets[sectorid][]={sec}"
+            for col in data_cols:
+                url += f"&data[]={col}"
 
-        log.info(f"  → Requesting offset={offset}...")
-        resp = requests.get(url, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
+            for sec in sectors:
+                url += f"&facets[sectorid][]={sec}"
 
-        response_data = data.get("response", {}).get("data", [])
-        if not response_data:
-            break
+            log.info(f"  → Requesting offset={offset}...")
+            resp = requests.get(url, timeout=30)
+            resp.raise_for_status()
+            data = resp.json()
 
-        all_rows.extend(response_data)
-        log.info(f"  → Got {len(response_data)} rows (total: {len(all_rows)})")
+            response_data = data.get("response", {}).get("data", [])
+            if not response_data:
+                break
 
-        # Check if there are more pages
-        total = int(data.get("response", {}).get("total", 0))
-        offset += page_size
-        if offset >= total:
-            break
+            all_rows.extend(response_data)
+            log.info(f"  → Got {len(response_data)} rows (total: {len(all_rows)})")
 
-        time.sleep(0.3)  # Rate limiting
+            # Check if there are more pages
+            total = int(data.get("response", {}).get("total", 0))
+            offset += page_size
+            if offset >= total:
+                break
 
-    df = pd.DataFrame(all_rows)
-    log.info(f"EIA data loaded: {df.shape[0]} rows, {df.shape[1]} columns")
+            time.sleep(0.3)  # Rate limiting
 
-    # Cache for future use
-    df.to_csv(cache_path, index=False)
-    log.info(f"Cached EIA data to {cache_path}")
+        df = pd.DataFrame(all_rows)
+        log.info(f"EIA data loaded from API: {df.shape[0]} rows, {df.shape[1]} columns")
 
-    return df
+        # Compare and update cache
+        return compare_and_update_cache(df, cache_path)
+
+    except Exception as e:
+        log.warning(f"EIA API fetch failed: {e}. Falling back to cached data.")
+        if cache_path.exists():
+            return pd.read_csv(cache_path)
+        raise
 
 
 def load_eia_local() -> pd.DataFrame:
@@ -139,6 +191,7 @@ def fetch_noaa_data(
     end_date: str = None,
     datatypes: list = None,
     cache_path: Optional[Path] = None,
+    force_fetch: bool = True,
 ) -> pd.DataFrame:
     """
     Fetch daily weather data from the NOAA Climate Data Online API.
@@ -154,94 +207,101 @@ def fetch_noaa_data(
     end_date = end_date or config.NOAA_END_DATE
     datatypes = datatypes or config.NOAA_DATATYPES
 
-    if not token:
-        raise ValueError(
-            "NOAA token not set. Export NOAA_TOKEN or pass token argument."
-        )
-
-    # Check cache first
     if cache_path is None:
         cache_path = config.PROCESSED_DIR / "noaa_cached.csv"
-    if cache_path.exists():
-        log.info(f"Loading cached NOAA data from {cache_path}")
+
+    # If cache exists and force_fetch is False, skip API entirely
+    if not force_fetch and cache_path.exists():
+        log.info(f"Loading cached NOAA data directly from {cache_path}")
         return pd.read_csv(cache_path)
 
-    headers = {"token": token}
-
-    start_dt = pd.Timestamp(start_date)
-    end_dt = pd.Timestamp(end_date)
-
-    all_rows = []
-
-    # NOAA API limits to 1 year per request — chunk by year
-    current_start = start_dt
-    while current_start <= end_dt:
-        current_end = min(
-            current_start + pd.DateOffset(years=1) - pd.DateOffset(days=1),
-            end_dt,
+    # Check key before calling API
+    if not token:
+        log.warning("NOAA token not set. Falling back to cached data.")
+        if cache_path.exists():
+            return pd.read_csv(cache_path)
+        raise ValueError(
+            "NOAA token not set and no cached data is available."
         )
 
-        log.info(
-            f"Fetching NOAA: {current_start.strftime('%Y-%m-%d')} → "
-            f"{current_end.strftime('%Y-%m-%d')}"
-        )
+    log.info(f"Checking NOAA API for updates: {start_date} → {end_date}")
 
-        offset = 1  # NOAA uses 1-based offset
-        while True:
-            params = {
-                "datasetid": config.NOAA_DATASET_ID,
-                "stationid": station_id,
-                "startdate": current_start.strftime("%Y-%m-%d"),
-                "enddate": current_end.strftime("%Y-%m-%d"),
-                "datatypeid": ",".join(datatypes),
-                "units": "metric",
-                "limit": 1000,
-                "offset": offset,
-            }
+    try:
+        headers = {"token": token}
+        start_dt = pd.Timestamp(start_date)
+        end_dt = pd.Timestamp(end_date)
+        all_rows = []
 
-            resp = requests.get(
-                config.NOAA_BASE_URL, headers=headers, params=params, timeout=30
+        # NOAA API limits to 1 year per request — chunk by year
+        current_start = start_dt
+        while current_start <= end_dt:
+            current_end = min(
+                current_start + pd.DateOffset(years=1) - pd.DateOffset(days=1),
+                end_dt,
             )
 
-            if resp.status_code == 429:
-                log.warning("Rate limited — waiting 2 seconds...")
-                time.sleep(2)
-                continue
+            log.info(
+                f"Fetching NOAA: {current_start.strftime('%Y-%m-%d')} → "
+                f"{current_end.strftime('%Y-%m-%d')}"
+            )
 
-            resp.raise_for_status()
-            data = resp.json()
+            offset = 1  # NOAA uses 1-based offset
+            while True:
+                params = {
+                    "datasetid": config.NOAA_DATASET_ID,
+                    "stationid": station_id,
+                    "startdate": current_start.strftime("%Y-%m-%d"),
+                    "enddate": current_end.strftime("%Y-%m-%d"),
+                    "datatypeid": ",".join(datatypes),
+                    "units": "metric",
+                    "limit": 1000,
+                    "offset": offset,
+                }
 
-            results = data.get("results", [])
-            if not results:
-                break
+                resp = requests.get(
+                    config.NOAA_BASE_URL, headers=headers, params=params, timeout=30
+                )
 
-            all_rows.extend(results)
-            log.info(f"  → Got {len(results)} records (total: {len(all_rows)})")
+                if resp.status_code == 429:
+                    log.warning("Rate limited — waiting 2 seconds...")
+                    time.sleep(2)
+                    continue
 
-            # Check for more pages
-            metadata = data.get("metadata", {}).get("resultset", {})
-            total_count = metadata.get("count", 0)
-            offset += 1000
+                resp.raise_for_status()
+                data = resp.json()
 
-            if offset > total_count:
-                break
+                results = data.get("results", [])
+                if not results:
+                    break
 
-            time.sleep(0.25)  # 5 req/sec limit
+                all_rows.extend(results)
+                log.info(f"  → Got {len(results)} records (total: {len(all_rows)})")
 
-        current_start = current_end + pd.DateOffset(days=1)
+                # Check for more pages
+                metadata = data.get("metadata", {}).get("resultset", {})
+                total_count = metadata.get("count", 0)
+                offset += 1000
 
-    df = pd.DataFrame(all_rows)
-    if not df.empty:
-        # Clean up date column
-        df["date"] = pd.to_datetime(df["date"])
+                if offset > total_count:
+                    break
 
-    log.info(f"NOAA data loaded: {df.shape[0]} rows")
+                time.sleep(0.25)  # 5 req/sec limit
 
-    # Cache
-    df.to_csv(cache_path, index=False)
-    log.info(f"Cached NOAA data to {cache_path}")
+            current_start = current_end + pd.DateOffset(days=1)
 
-    return df
+        df = pd.DataFrame(all_rows)
+        if not df.empty:
+            df["date"] = pd.to_datetime(df["date"])
+        log.info(f"NOAA data loaded from API: {df.shape[0]} rows")
+
+        # Compare and update cache
+        return compare_and_update_cache(df, cache_path)
+
+    except Exception as e:
+        log.warning(f"NOAA API fetch failed: {e}. Falling back to cached data.")
+        if cache_path.exists():
+            return pd.read_csv(cache_path)
+        raise
 
 
 def load_noaa_local() -> pd.DataFrame:

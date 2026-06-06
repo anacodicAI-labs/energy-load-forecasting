@@ -158,7 +158,7 @@ def _aggregate_noaa(df: pd.DataFrame) -> pd.DataFrame:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def load_raw_data(
-    use_api: bool = False,
+    use_api: bool = True,
     target_col: str = None,
 ) -> pd.DataFrame:
     """
@@ -175,8 +175,8 @@ def load_raw_data(
     Parameters
     ----------
     use_api : bool
-        If True, fetch EIA + NOAA from live APIs (requires API keys in .env).
-        If False, use local/cached CSV files (default).
+        If True, fetch EIA + NOAA from live APIs and compare/update local cache (default).
+        If False, use local/cached CSV files directly.
     target_col : str
         Target variable to forecast. Used for NaN-target validation.
         Defaults to config.TARGET_VARIABLE.
@@ -202,13 +202,12 @@ def load_raw_data(
     eia_df = None
     try:
         if use_api:
-            log.info("Fetching EIA data from API...")
-            raw_eia = fetch_eia_data()
+            log.info("Checking EIA API (comparing and updating local cache)...")
+            raw_eia = fetch_eia_data(force_fetch=True)
         else:
             cache = config.PROCESSED_DIR / "eia_cached.csv"
             if cache.exists():
-                log.info(f"Loading cached EIA data from {cache}")
-                raw_eia = pd.read_csv(cache)
+                raw_eia = fetch_eia_data(force_fetch=False)
             else:
                 log.info("No cached EIA — loading local EIA CSV...")
                 raw_eia = load_eia_local()
@@ -225,13 +224,12 @@ def load_raw_data(
     noaa_df = None
     try:
         if use_api:
-            log.info("Fetching NOAA data from API...")
-            raw_noaa = fetch_noaa_data()
+            log.info("Checking NOAA API (comparing and updating local cache)...")
+            raw_noaa = fetch_noaa_data(force_fetch=True)
         else:
             cache = config.PROCESSED_DIR / "noaa_cached.csv"
             if cache.exists():
-                log.info(f"Loading cached NOAA data from {cache}")
-                raw_noaa = pd.read_csv(cache)
+                raw_noaa = fetch_noaa_data(force_fetch=False)
             else:
                 log.info("No cached NOAA — loading local NOAA CSV...")
                 raw_noaa = load_noaa_local()
@@ -349,7 +347,7 @@ def apply_feature_engineering(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def build_dataset(
-    use_api: bool = False,
+    use_api: bool = True,
     target_col: str = None,
 ) -> pd.DataFrame:
     """

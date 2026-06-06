@@ -368,8 +368,8 @@ def main():
         help="Target variable to forecast (default: %(default)s)",
     )
     parser.add_argument(
-        "--use-api", action="store_true",
-        help="Fetch data from EIA & NOAA APIs (requires keys)",
+        "--skip-api", action="store_true",
+        help="Skip API fetching and only use local cached data",
     )
     parser.add_argument(
         "--quick", action="store_true",
@@ -393,6 +393,7 @@ def main():
     target_col = args.target
     lookback = args.lookback
     phase = args.phase.lower()
+    use_api = not args.skip_api
 
     # ════════════════════════════════════════════════════════════════════════════
     # PHASE 1 — DATA
@@ -406,7 +407,7 @@ def main():
         log.info("  Load & merge FRED + EIA + NOAA into a clean monthly DataFrame")
         log.info("█" * 60)
 
-        raw_df = load_raw_data(use_api=args.use_api, target_col=target_col)
+        raw_df = load_raw_data(use_api=use_api, target_col=target_col)
 
         if target_col not in raw_df.columns:
             log.error(
