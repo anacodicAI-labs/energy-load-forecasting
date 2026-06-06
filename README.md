@@ -1,75 +1,108 @@
-# ⚡ Energy Load Forecasting
+# ⚡ Energy Load Forecasting System
 
-A comprehensive end-to-end framework for forecasting energy load and consumption. This project integrates multiple data sources (FRED, EIA, NOAA), implements robust temporal, lag, and rolling features, and evaluates models ranging from classical time-series to deep learning sequence models.
+An end-to-end framework for forecasting energy load and consumption, designed to run seamlessly on both local environments (CPU-friendly classical & ML models) and Google Colab (GPU-accelerated Deep Learning sequence models).
 
+This system aggregates data from multiple sources (**FRED, EIA, NOAA**), computes robust temporal, lag, and rolling features, and evaluates a suite of 7 models ranging from classical time-series to advanced deep learning networks.
 
+---
 
-## 🛠️ Installation & Setup
+## 🏗️ 4-Phase Pipeline Architecture
+
+The forecasting orchestrator (`train_model.py`) runs in four clearly defined, logged stages:
+
+```mermaid
+graph TD
+    A[Raw Source Data<br>FRED + EIA + NOAA] -->|Phase 1: DATA| B[Merged Raw DataFrame<br>merged_raw.csv]
+    B -->|Phase 2: FEATURE ENGINEERING| C[Feature-Engineered DataFrame<br>features.csv]
+    C -->|Phase 3: TRAINING| D[Model Suite<br>Ridge, Holt-Winters, SARIMA, LightGBM, LSTM, CNN, GRU]
+    D -->|Phase 4: EVALUATION| E[Outputs & Visualizations<br>metrics.json, predictions.csv, plots]
+```
+
+### 1. PHASE 1 — DATA (`load_raw_data`)
+*   Loads source datasets from FRED, EIA, and NOAA.
+*   Validates and cleans the specified target variable.
+*   Merges data chronologically into a monthly DataFrame.
+*   Saves the intermediate output to `data/processed/merged_raw.csv`.
+
+### 2. PHASE 2 — FEATURE ENGINEERING (`apply_feature_engineering`)
+*   Generates temporal features (month, quarter, season).
+*   Computes chronological lag features, rolling statistics (means, standard deviations), and percentage changes.
+*   Handles extreme values, fills missing indicators, and saves the engineered dataset to `data/processed/features.csv`.
+
+### 3. PHASE 3 — TRAINING (`prepare_data` & train helpers)
+*   Splits the data chronologically into train and test sets (default split ratio is configured in `config.py`).
+*   Trains up to 7 distinct forecasting models:
+    *   **Classical Time-Series / Linear Models:** Ridge Regression, Holt-Winters Exponential Smoothing, SARIMA.
+    *   **Machine Learning:** LightGBM (with early stopping).
+    *   **Deep Learning:** LSTM, 1D-CNN, GRU (using TensorFlow/Keras).
+
+### 4. PHASE 4 — EVALUATION & VISUALIZATION (`compare_models` & visualize helpers)
+*   Evaluates forecast predictions using MAE, RMSE, MAPE, and R².
+*   Saves final predictions to `results/predictions.csv` and comparative performance metrics to `results/metrics.json`.
+*   Generates plots for predictions, loss training history (for deep learning), and a metrics comparison bar chart.
+
+---
+
+## 🛠️ Setup & Installation
 
 ### 1. Local Environment Setup
-
-Create a virtual environment and install the required dependencies:
+Create a virtual environment and install standard dependencies (TensorFlow is omitted locally to avoid dependency conflicts):
 
 ```bash
-# Create virtual environment
+# Create and activate virtual environment
 python3 -m venv .venv
-
-# Activate the virtual environment
 source .venv/bin/activate
 
-# Install dependencies
+# Install core packages
 pip install -r requirements.txt
 ```
 
-*(Note: TensorFlow is omitted from the default local environment requirements to prevent local installation issues. If you wish to run deep learning models locally, you can install TensorFlow via `pip install tensorflow`).*
+*(Note: If you wish to run deep learning models locally, you can install TensorFlow manually via `pip install tensorflow`)*
 
 ### 2. Configure API Keys (Optional)
-
-Create a `.env` file in the root of the project:
+Create a `.env` file in the root of the project to set up keys for fresh data queries:
 
 ```env
 EIA_API_KEY="your-eia-key-here"
 NOAA_TOKEN="your-noaa-token-here"
 ```
 
-If these keys are provided, running the data pipeline with `--use-api` will fetch fresh 10-year historical data and cache it locally.
-
 ---
 
 ## 🚀 Running the Pipeline
 
-### Option A: Local Run (Classical & LightGBM)
-If TensorFlow is not installed locally, or to get fast results (~1 min), skip the deep learning models:
-
+### Option A: Local Run (Classical & LightGBM only)
+To run the pipeline rapidly (~1 min) without TensorFlow:
 ```bash
 python train_model.py --target eia_total_sales --skip-dl
 ```
 
 ### Option B: Cloud Run (Full Pipeline with Deep Learning)
-For training deep learning models (LSTM, CNN, GRU) with GPU acceleration, use Google Colab:
-
-1. Open **[colab_notebook.ipynb]in Colab.
+For GPU-accelerated neural networks (LSTM, CNN, GRU), run the pipeline on Google Colab:
+1. Open the [colab_notebook.ipynb] notebook in Colab.
 2. Clone the repository or upload your zipped project folder.
-3. Run the notebook cells to train all 7 models.
-4. Download the compiled `results/` archive automatically.
+3. Run the setup and verify cells to check datasets.
+4. Execute the training cell to run all 7 models.
+5. Download the packaged `results/` archive directly from the browser.
 
-### Command-Line Arguments for `train_model.py`
+### Command-Line Arguments
+Configure the orchestrator via the following command line options:
 
 | Argument | Description | Default |
 | :--- | :--- | :--- |
-| `--target` | Target column to forecast (e.g., `eia_total_sales`, `nat_gas_consumption`) | *Required* |
-| `--use-api` | Force pipeline to fetch fresh data from EIA and NOAA APIs | `False` |
-| `--skip-dl` | Skip training LSTM, CNN, and GRU models | `False` |
-| `--quick` | Run deep learning models with fewer epochs for speed testing | `False` |
-| `--lookback` | Number of historical months/steps to use for sequence models | `12` |
+| `--target` | Target variable to forecast (e.g., `eia_total_sales`, `nat_gas_consumption`) | `eia_total_sales` (from `config.py`) |
+| `--use-api` | Force the pipeline to query fresh data from the EIA & NOAA APIs (requires API keys) | `False` |
+| `--skip-dl` | Skip training deep learning sequence models (LSTM, CNN, GRU) | `False` |
+| `--quick` | Run deep learning training with fewer epochs (20 epochs) for speed testing | `False` |
+| `--lookback` | Number of historical months (lag steps) to use for sequence models | `12` |
 
 ---
 
 ## 📊 Outputs & Results
 
-All training outputs are compiled into the `results/` folder:
-- **`metrics.json`**: Evaluation metrics (MAE, RMSE, MAPE, R²) sorted by performance.
-- **`predictions.csv`**: Actual values and model-by-model forecasts.
-- **`model_comparison.png`**: Visual comparison of model performance.
-- **`model_predictions.png`**: Actual vs. Predicted curves for test set validation.
-- **`training_history.png`**: Neural network loss and validation loss curves.
+After execution, all outcomes are compiled into the `results/` folder:
+*   **`metrics.json`**: Evaluation metrics for all models sorted by performance (lowest RMSE).
+*   **`predictions.csv`**: Contains chronological columns for `date`, `actual` target values, and predictions for each trained model.
+*   **`model_comparison.png`**: Multi-panel bar chart comparing models side-by-side across MAE, RMSE, and R².
+*   **`model_predictions.png`**: Visual comparison showing actual target values vs. each model's prediction curves.
+*   **`training_history.png`**: Training and validation loss curves (MSE) over epochs for LSTM, CNN, and GRU models.
