@@ -1,0 +1,30 @@
+[
+  {
+    "model": "Linear Regression (Ridge)",
+    "MAE": 12240.3486,
+    "RMSE": 14825.7214,
+    "MAPE": 1.29,
+    "R2": 0.9811
+  },
+  {
+    "model": "Holt-Winters (Triple ES)",
+    "MAE": 26830.5521,
+    "RMSE": 32054.3755,
+    "MAPE": 2.64,
+    "R2": 0.9118
+  },
+  {
+    "model": "SARIMA",
+    "MAE": 34148.1067,
+    "RMSE": 38182.4316,
+    "MAPE": 3.44,
+    "R2": 0.8748
+  },
+  {
+    "model": "LightGBM",
+    "MAE": 47793.7773,
+    "RMSE": 54331.8465,
+    "MAPE": 4.98,
+    "R2": 0.7466
+  }
+]
