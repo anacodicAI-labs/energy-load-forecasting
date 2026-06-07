@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Reproduce results/RESULTS.md from benchmark eval."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+
+from cuad.eval.runner import run_benchmark
+
+if __name__ == "__main__":
+    path = run_benchmark()
+    print(f"Wrote {path}")
