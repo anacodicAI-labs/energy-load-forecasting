@@ -1,3 +1,19 @@
-.venv
-__pycache__
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 .env
+*.egg-info/
+
+# Artifacts
+# runs/
+# saved_models/
+# results/
+
+# Data caches (regenerate via build-data)
+# data/raw/
+# data/processed/*.parquet
+# data/processed/splits.json
+
+# IDE
+.DS_Store
