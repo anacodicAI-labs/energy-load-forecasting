@@ -22,7 +22,13 @@ class LightGBMAgent(BaseAgent):
         import lightgbm as lgb
 
         self.cols = [c for c in FEATURE_COLS if c in X.columns]
-        base = dict(n_estimators=200, learning_rate=0.05, num_leaves=31, verbose=-1)
+        hp = cfg.hyperparams
+        base = dict(
+            n_estimators=int(hp.get("n_estimators", 200)),
+            learning_rate=float(hp.get("learning_rate", 0.05)),
+            num_leaves=int(hp.get("num_leaves", 31)),
+            verbose=-1,
+        )
         self.model = lgb.LGBMRegressor(**base)
         self.model.fit(X[self.cols], y)
         self.q_low = lgb.LGBMRegressor(objective="quantile", alpha=0.1, **base)

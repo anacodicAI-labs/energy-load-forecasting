@@ -21,7 +21,8 @@ class RidgeAgent(BaseAgent):
     def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> RidgeAgent:
         cols = [c for c in FEATURE_COLS if c in X.columns]
         self.scaler.fit(X[cols])
-        self.model = Ridge(alpha=1.0)
+        alpha = float(cfg.hyperparams.get("alpha", 1.0))
+        self.model = Ridge(alpha=alpha)
         self.model.fit(self.scaler.transform(X[cols]), y)
         self.history = y.copy()
         return self

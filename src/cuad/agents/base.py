@@ -3,8 +3,9 @@ from __future__ import annotations
 import pickle
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -32,6 +33,7 @@ FEATURE_COLS = [
 class AgentConfig:
     horizon: int = 24
     save_dir: Path | None = None
+    hyperparams: dict[str, Any] = field(default_factory=dict)
 
 
 class BaseAgent(ABC):

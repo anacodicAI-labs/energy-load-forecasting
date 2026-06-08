@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     )
     foundation_enabled: bool = Field(default=True, validation_alias="PANELCAST_AGENTS_FOUNDATION_ENABLED")
     lstm_lookback: int = Field(default=168, validation_alias="PANELCAST_AGENTS_LSTM_LOOKBACK")
+    use_tuned_params: bool = Field(default=False, validation_alias="PANELCAST_AGENTS_USE_TUNED_PARAMS")
+
+    cv_n_folds: int = Field(default=5, validation_alias="PANELCAST_CV_N_FOLDS")
+    cv_min_train_rows: int = Field(default=4032, validation_alias="PANELCAST_CV_MIN_TRAIN_ROWS")
+    cv_val_rows: int = Field(default=168, validation_alias="PANELCAST_CV_VAL_ROWS")
+    cv_horizon: int = Field(default=24, validation_alias="PANELCAST_CV_HORIZON")
+    cv_step: int = Field(default=24, validation_alias="PANELCAST_CV_STEP")
+    cv_tune_metric: str = Field(default="MAPE", validation_alias="PANELCAST_CV_TUNE_METRIC")
 
     alpha: float = Field(default=0.1, validation_alias="PANELCAST_UNCERTAINTY_ALPHA")
     combine_method: str = Field(default="mean", validation_alias="PANELCAST_UNCERTAINTY_COMBINE")
@@ -86,6 +94,14 @@ class Settings(BaseSettings):
     @property
     def runs_path(self) -> Path:
         return self.project_root / self.runs_dir
+
+    @property
+    def results_dir(self) -> Path:
+        return self.project_root / "results"
+
+    @property
+    def best_params_path(self) -> Path:
+        return self.results_dir / "best_params.json"
 
     def lag_hours(self) -> list[int]:
         return [int(x.strip()) for x in self.lags.split(",") if x.strip()]

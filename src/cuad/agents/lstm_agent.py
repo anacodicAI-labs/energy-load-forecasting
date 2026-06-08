@@ -12,9 +12,10 @@ from cuad.data.schemas import AgentOutput
 class _TorchLSTM:
     """Minimal LSTM forecaster; uses PyTorch when available."""
 
-    def __init__(self, lookback: int = 168, hidden: int = 64) -> None:
+    def __init__(self, lookback: int = 168, hidden: int = 64, epochs: int = 30) -> None:
         self.lookback = lookback
         self.hidden = hidden
+        self.epochs = epochs
         self.model = None
         self.device = "cpu"
         self._torch = None
@@ -55,7 +56,7 @@ class _TorchLSTM:
         x_t = torch.tensor(np.array(xs)[:, :, None], dtype=torch.float32)
         y_t = torch.tensor(np.array(ys), dtype=torch.float32)
         self.model.train()
-        for _ in range(30):
+        for _ in range(self.epochs):
             opt.zero_grad()
             pred = self.model(x_t).squeeze(-1)
             loss = loss_fn(pred, y_t)
@@ -82,12 +83,17 @@ class _TorchLSTM:
 class LSTMAgent(BaseAgent):
     name = "lstm"
 
-    def __init__(self, lookback: int = 168) -> None:
+    def __init__(self, lookback: int = 168, epochs: int = 30) -> None:
         self.lookback = lookback
         self.history: pd.Series | None = None
-        self._net = _TorchLSTM(lookback=lookback)
+        self._net = _TorchLSTM(lookback=lookback, epochs=epochs)
 
     def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> LSTMAgent:
+        lookback = int(cfg.hyperparams.get("lookback", self.lookback))
+        epochs = int(cfg.hyperparams.get("epochs", 30))
+        if lookback != self.lookback or epochs != self._net.epochs:
+            self.lookback = lookback
+            self._net = _TorchLSTM(lookback=lookback, epochs=epochs)
         self.history = y.copy()
         try:
             self._net.fit(y)
