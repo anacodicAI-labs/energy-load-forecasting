@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+import time
+
+import numpy as np
+import pandas as pd
+
+from cuad.agents.base import AgentConfig, BaseAgent
+from cuad.data.schemas import AgentOutput
+
+
+class _TorchLSTM:
+    """Minimal LSTM forecaster; uses PyTorch when available."""
+
+    def __init__(self, lookback: int = 168, hidden: int = 64) -> None:
+        self.lookback = lookback
+        self.hidden = hidden
+        self.model = None
+        self.device = "cpu"
+        self._torch = None
+
+    def _ensure_torch(self):
+        if self._torch is None:
+            import torch
+
+            self._torch = torch
+        return self._torch
+
+    def fit(self, series: pd.Series) -> None:
+        torch = self._ensure_torch()
+        import torch.nn as nn
+
+        y = series.astype(float).values
+        if len(y) < self.lookback + 2:
+            self.model = None
+            return
+
+        class Net(nn.Module):
+            def __init__(self, hidden: int) -> None:
+                super().__init__()
+                self.lstm = nn.LSTM(1, hidden, batch_first=True)
+                self.head = nn.Linear(hidden, 1)
+
+            def forward(self, x):
+                out, _ = self.lstm(x)
+                return self.head(out[:, -1, :])
+
+        self.model = Net(self.hidden)
+        opt = torch.optim.Adam(self.model.parameters(), lr=1e-3)
+        loss_fn = nn.MSELoss()
+        xs, ys = [], []
+        for i in range(self.lookback, len(y)):
+            xs.append(y[i - self.lookback : i])
+            ys.append(y[i])
+        x_t = torch.tensor(np.array(xs)[:, :, None], dtype=torch.float32)
+        y_t = torch.tensor(np.array(ys), dtype=torch.float32)
+        self.model.train()
+        for _ in range(30):
+            opt.zero_grad()
+            pred = self.model(x_t).squeeze(-1)
+            loss = loss_fn(pred, y_t)
+            loss.backward()
+            opt.step()
+        self.model.eval()
+        self._last_window = y[-self.lookback :]
+
+    def predict(self, horizon: int) -> list[float]:
+        if self.model is None:
+            return []
+        torch = self._ensure_torch()
+        window = np.array(self._last_window, dtype=np.float32)
+        preds: list[float] = []
+        for _ in range(horizon):
+            x = torch.tensor(window[-self.lookback :, None][None, ...], dtype=torch.float32)
+            with torch.no_grad():
+                nxt = float(self.model(x).item())
+            preds.append(nxt)
+            window = np.append(window, nxt)
+        return preds
+
+
+class LSTMAgent(BaseAgent):
+    name = "lstm"
+
+    def __init__(self, lookback: int = 168) -> None:
+        self.lookback = lookback
+        self.history: pd.Series | None = None
+        self._net = _TorchLSTM(lookback=lookback)
+
+    def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> LSTMAgent:
+        self.history = y.copy()
+        try:
+            self._net.fit(y)
+        except ImportError:
+            self._net.model = None
+        return self
+
+    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
+        t0 = time.perf_counter()
+        hist = self.history.tail(self.lookback) if self.history is not None else pd.Series([10000.0])
+        try:
+            y_hat = self._net.predict(horizon)
+        except ImportError:
+            y_hat = []
+        if not y_hat:
+            y1 = float(hist.iloc[-1])
+            y_hat = self._multi_step(y1, hist, horizon)
+        return AgentOutput(
+            agent=self.name,
+            y_hat=y_hat,
+            latency_ms=self._latency_ms(t0),
+            cost_usd=None,
+            meta={"backend": "pytorch" if self._net.model is not None else "ar_fallback"},
+        )

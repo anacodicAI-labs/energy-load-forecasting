@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import pickle
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+
+from cuad.data.schemas import AgentOutput
+
+FEATURE_COLS = [
+    "load_lag_24",
+    "load_lag_48",
+    "load_lag_168",
+    "load_roll_mean_24",
+    "load_roll_std_24",
+    "temp_c",
+    "wind_ms",
+    "humidity",
+    "precip",
+    "hour",
+    "dow",
+    "month",
+    "is_holiday",
+    "is_weekend",
+]
+
+
+@dataclass
+class AgentConfig:
+    horizon: int = 24
+    save_dir: Path | None = None
+
+
+class BaseAgent(ABC):
+    name: str
+
+    @abstractmethod
+    def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> BaseAgent: ...
+
+    @abstractmethod
+    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput: ...
+
+    def _multi_step(self, y1: float, history: pd.Series, horizon: int) -> list[float]:
+        if len(history) >= 2:
+            slope = float(history.iloc[-1] - history.iloc[-2])
+        else:
+            slope = 0.0
+        return [float(y1 + slope * h) for h in range(horizon)]
+
+    def save(self, path: str | Path) -> None:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("wb") as f:
+            pickle.dump(self, f)
+
+    @classmethod
+    def load(cls, path: str | Path) -> BaseAgent:
+        with Path(path).open("rb") as f:
+            agent = pickle.load(f)
+        if not isinstance(agent, BaseAgent):
+            raise TypeError(f"expected BaseAgent at {path}")
+        return agent
+
+    def _latency_ms(self, t0: float) -> float:
+        return (time.perf_counter() - t0) * 1000

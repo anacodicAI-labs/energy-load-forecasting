@@ -1,0 +1,20 @@
+{
+  "version": "v1",
+  "region": "ISO-NE",
+  "freq": "1H",
+  "train": {
+    "start": "2024-01-08T00:00:00+00:00",
+    "end": "2024-09-15T06:00:00+00:00"
+  },
+  "calibration": {
+    "start": "2024-09-15T07:00:00+00:00",
+    "end": "2024-11-08T02:00:00+00:00"
+  },
+  "test": {
+    "start": "2024-11-08T03:00:00+00:00",
+    "end": "2024-12-31T23:00:00+00:00"
+  },
+  "rule": "temporal_only_no_shuffle",
+  "leakage_audit": "passed",
+  "config_hash": "sha256:c7797f0fda65fac8"
+}
