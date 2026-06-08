@@ -21,6 +21,17 @@ def main(argv: list[str] | None = None) -> int:
     p_eval = sub.add_parser("eval", help="Run evaluation metrics + benchmark table")
     p_eval.add_argument("--benchmark", action="store_true")
 
+    p_cv_eval = sub.add_parser("cv-eval", help="Time-series CV evaluation on train split")
+    p_cv_eval.add_argument("--agent", default=None, help="Single agent (default: full panel)")
+    p_cv_eval.add_argument("--folds", type=int, default=None)
+    p_cv_eval.add_argument("--step", type=int, default=None)
+    p_cv_eval.add_argument("--fast", action="store_true", help="Fewer folds / coarser step for dev")
+
+    p_cv_tune = sub.add_parser("cv-tune", help="Hyperparameter tuning via time-series CV")
+    p_cv_tune.add_argument("--agent", default=None, help="Single agent (default: tunable panel)")
+    p_cv_tune.add_argument("--metric", default=None, choices=["MAPE", "RMSE", "MAE"])
+    p_cv_tune.add_argument("--fast", action="store_true")
+
     p_serve = sub.add_parser("serve", help="Start FastAPI server")
     p_serve.add_argument("--mcp", action="store_true", help="Also document MCP stdio entry")
 
@@ -61,6 +72,40 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Wrote {path}")
         else:
             print(run_evaluation())
+        return 0
+
+    if args.cmd == "cv-eval":
+        from cuad.config.settings import get_settings
+        from cuad.eval.time_series_cv import run_cv_eval_all, run_cv_evaluation
+
+        s = get_settings()
+        agents = [args.agent] if args.agent else None
+        if args.agent:
+            cv = run_cv_evaluation(
+                args.agent,
+                n_folds=args.folds or (3 if args.fast else None),
+                step=args.step or (48 if args.fast else None),
+                min_train_rows=500 if args.fast else None,
+                val_rows=100 if args.fast else None,
+            )
+            print(cv.model_dump_json(indent=2))
+        else:
+            payload = run_cv_eval_all(agents=agents, fast=args.fast)
+            print(f"Wrote {s.results_dir / 'cv_eval.json'}")
+            for row in payload["agents"]:
+                agg = row["aggregate"]
+                print(f"  {row['agent']}: MAPE={agg.get('MAPE_mean', 0):.2f} ± {agg.get('MAPE_std', 0):.2f}")
+        return 0
+
+    if args.cmd == "cv-tune":
+        from cuad.agents.tuning import run_cv_tune
+
+        agents = [args.agent] if args.agent else None
+        result = run_cv_tune(agents=agents, metric=args.metric, fast=args.fast)
+        print(f"Wrote {result['tune_path']}")
+        print(f"Wrote {result['best_params_path']}")
+        for row in result["agents"]:
+            print(f"  {row['agent']}: best={row['best_hyperparams']} score={row['best_score']:.4f}")
         return 0
 
     if args.cmd == "serve":

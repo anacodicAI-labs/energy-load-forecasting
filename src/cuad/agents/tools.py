@@ -7,7 +7,7 @@ import pandas as pd
 
 from cuad.config.settings import get_settings
 from cuad.agents.base import AgentConfig, FEATURE_COLS
-from cuad.agents.registry import AGENT_CLASSES, build_panel
+from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
 from cuad.data.schemas import AgentOutput
 
 
@@ -18,10 +18,10 @@ def _fit_predict_one(
     horizon: int,
 ) -> AgentOutput:
     s = get_settings()
-    cls = AGENT_CLASSES[agent_name]
-    agent = cls() if agent_name != "lstm" else cls(lookback=s.lstm_lookback)
+    hp = get_agent_hyperparams(agent_name, s)
+    agent = create_agent(agent_name, hyperparams=hp, settings=s)
     t0 = time.perf_counter()
-    cfg = AgentConfig(horizon=horizon)
+    cfg = AgentConfig(horizon=horizon, hyperparams=hp)
     cols = [c for c in FEATURE_COLS if c in features.columns]
     try:
         agent.fit(train_df[cols + ["load_mw"]].dropna(), train_df["load_mw"].dropna(), cfg)
