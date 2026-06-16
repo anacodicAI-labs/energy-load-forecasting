@@ -9,6 +9,7 @@ from cuad.config.settings import Settings, get_settings
 from cuad.data.cache import config_hash
 from cuad.data.leakage_audit import assert_no_leakage
 from cuad.data.sources.calendar import build_calendar
+from cuad.data.sources.eia import fetch_eia_load
 from cuad.data.sources.iso_ne import fetch_iso_ne_load
 from cuad.data.sources.weather import date_range_from_days, fetch_weather
 from cuad.data.splits import make_temporal_splits, save_splits
@@ -90,15 +91,26 @@ def build_dataset(
             end = date(2024, 12, 31)
             start = date(2024, 1, 1)
 
-    load = fetch_iso_ne_load(
-        start,
-        end,
-        region=s.data_region,
-        raw_dir=s.raw_dir,
-        username=s.iso_ne_username,
-        password=s.iso_ne_password,
-        use_synthetic_if_missing=s.use_synthetic_if_missing,
-    )
+    _ISO_NE_REGIONS = {"ISO-NE", "ISNE", ".Z.ISONE"}
+    if s.data_region.upper() in {r.upper() for r in _ISO_NE_REGIONS}:
+        load = fetch_iso_ne_load(
+            start,
+            end,
+            region=s.data_region,
+            raw_dir=s.raw_dir,
+            username=s.iso_ne_username,
+            password=s.iso_ne_password,
+            use_synthetic_if_missing=s.use_synthetic_if_missing,
+        )
+    else:
+        load = fetch_eia_load(
+            start,
+            end,
+            region=s.data_region,
+            raw_dir=s.raw_dir,
+            api_key=s.eia_api_key,
+            use_synthetic_if_missing=s.use_synthetic_if_missing,
+        )
     load_index = pd.DatetimeIndex(load["timestamp"])
     weather = fetch_weather(
         start,
