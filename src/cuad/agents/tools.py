@@ -54,9 +54,14 @@ def run_panel(
     train_df: pd.DataFrame,
     *,
     parallel: bool = False,
+    agent_names: list[str] | None = None,
 ) -> list[AgentOutput]:
-    panel = build_panel()
-    names = [a.name for a in panel]
+    if agent_names is not None:
+        names = agent_names
+    else:
+        panel = build_panel()
+        names = [a.name for a in panel]
+        
     if parallel and len(names) > 1:
         outputs: list[AgentOutput | None] = [None] * len(names)
         with ThreadPoolExecutor(max_workers=len(names)) as pool:

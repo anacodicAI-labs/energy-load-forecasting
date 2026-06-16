@@ -78,6 +78,17 @@ def run_baseline(name: str, features: pd.DataFrame, horizon: int = 24) -> dict[s
     if name == "seasonal_naive":
         y_hat = seasonal_naive(test_df, horizon)
         return {"method": name, "point": y_hat, "y_true": y_true}
+    if name in ["sarima", "quantile"]:
+        out = forecast(name, test_df.head(max(horizon, 168)), horizon, train_df=train_df)
+        res = {"method": name, "point": out.y_hat, "y_true": y_true}
+        if name == "quantile" and out.quantiles is not None:
+            # Directly use non-conformalized quantile predictions for prediction intervals
+            q05 = out.quantiles.get(0.05, out.quantiles.get(0.1, []))
+            q95 = out.quantiles.get(0.95, out.quantiles.get(0.9, []))
+            if len(q05) == horizon and len(q95) == horizon:
+                res["lo"] = q05
+                res["hi"] = q95
+        return res
     if name == "lightgbm_only":
         out = lightgbm_only(test_df.head(max(horizon, 168)), train_df, horizon)
         return {"method": name, "point": out.y_hat, "y_true": y_true, "quantiles": out.quantiles}

@@ -8,6 +8,9 @@ from cuad.agents.foundation_ts import FoundationTSAgent
 from cuad.agents.lightgbm_agent import LightGBMAgent
 from cuad.agents.lstm_agent import LSTMAgent
 from cuad.agents.ridge import RidgeAgent
+from cuad.agents.sarima_agent import SARIMAAgent
+from cuad.agents.quantile_agent import QuantileAgent
+from cuad.agents.xgboost_agent import XGBoostAgent
 from cuad.config.settings import Settings, get_settings
 from cuad.agents.base import AgentConfig, BaseAgent
 
@@ -16,6 +19,9 @@ AGENT_CLASSES: dict[str, type[BaseAgent]] = {
     "lightgbm": LightGBMAgent,
     "lstm": LSTMAgent,
     "foundation_ts": FoundationTSAgent,
+    "sarima": SARIMAAgent,
+    "quantile": QuantileAgent,
+    "xgboost": XGBoostAgent,
 }
 
 AGENT_FAMILIES: dict[str, str] = {
@@ -23,6 +29,9 @@ AGENT_FAMILIES: dict[str, str] = {
     "lightgbm": "tree",
     "lstm": "neural",
     "foundation_ts": "foundation",
+    "sarima": "statistical",
+    "quantile": "quantile",
+    "xgboost": "tree",
 }
 
 
