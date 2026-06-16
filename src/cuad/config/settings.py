@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     iso_ne_username: str = Field(default="", validation_alias="ISO_NE_USERNAME")
     iso_ne_password: str = Field(default="", validation_alias="ISO_NE_PASSWORD")
     noaa_token: str = Field(default="", validation_alias="NOAA_TOKEN")
+    eia_api_key: str = Field(default="", validation_alias="EIA_API_KEY")
 
     panel: str = Field(
         default="ridge,lightgbm,lstm,foundation_ts",
