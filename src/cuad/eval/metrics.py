@@ -4,6 +4,8 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+from scipy.stats import t
+
 
 from cuad.data.schemas import AgentOutput
 
@@ -93,3 +95,162 @@ def by_episode(
         if yt:
             out[ep] = metric_fn(yt, yp)
     return out
+
+
+def picp(y_true: list[float], lo: list[float], hi: list[float]) -> float:
+    """Prediction Interval Coverage Probability (PICP)."""
+    yt = np.array(y_true)
+    lo_a, hi_a = np.array(lo), np.array(hi)
+    return float(np.mean((yt >= lo_a) & (yt <= hi_a)))
+
+
+def pinaw(y_true: list[float], lo: list[float], hi: list[float]) -> float:
+    """Prediction Interval Normalized Average Width (PINAW)."""
+    yt = np.array(y_true)
+    lo_a, hi_a = np.array(lo), np.array(hi)
+    r = np.max(yt) - np.min(yt)
+    if r == 0:
+        r = 1e-6
+    return float(np.mean(hi_a - lo_a) / r)
+
+
+def cwc(
+    y_true: list[float],
+    lo: list[float],
+    hi: list[float],
+    alpha: float = 0.1,
+    eta: float = 50.0,
+) -> float:
+    """Coverage Width Criterion (CWC)."""
+    p = picp(y_true, lo, hi)
+    w = pinaw(y_true, lo, hi)
+    gamma = 1.0 if p < (1.0 - alpha) else 0.0
+    return float(w * (1.0 + gamma * np.exp(-eta * (p - (1.0 - alpha)))))
+
+
+def energy_score(
+    y_true: list[float], lo: list[float], hi: list[float], n_samples: int = 100
+) -> float:
+    """Univariate Energy Score approximated by drawing uniform samples from the PI."""
+    yt = np.array(y_true)
+    l_a = np.array(lo)
+    h_a = np.array(hi)
+    
+    # Generate n_samples for each observation uniformly between lo and hi
+    samples = np.random.uniform(l_a[:, None], h_a[:, None], size=(len(yt), n_samples))
+    
+    # E|X - y|
+    term1 = np.mean(np.abs(samples - yt[:, None]), axis=1)
+    
+    # E|X - X'|: Mean pairwise absolute difference
+    # Vectorized compute: (n_samples, n_samples) diff per observation, then mean
+    diffs = np.abs(samples[:, :, None] - samples[:, None, :])
+    term2 = np.mean(diffs, axis=(1, 2))
+    
+    return float(np.mean(term1 - 0.5 * term2))
+
+
+def dm_test(
+    y_true: list[float],
+    pred1: list[float],
+    pred2: list[float],
+    h: int = 1,
+    crit: str = "MAE",
+) -> dict[str, Any]:
+    """Harvey-Leybourne-Newbold modified Diebold-Mariano test.
+    
+    Null hypothesis H0: Both forecasts have equal accuracy.
+    """
+    yt = np.array(y_true)
+    p1 = np.array(pred1)
+    p2 = np.array(pred2)
+    T = len(yt)
+    
+    if T <= 2 * h:
+        return {"DM_stat": 0.0, "p_value": 1.0, "significant": False}
+        
+    # Loss differential
+    if crit.upper() == "MSE":
+        d = (yt - p1) ** 2 - (yt - p2) ** 2
+    elif crit.upper() == "MAPE":
+        d = (np.abs(yt - p1) / np.clip(np.abs(yt), 1e-6, None)) * 100 - \
+            (np.abs(yt - p2) / np.clip(np.abs(yt), 1e-6, None)) * 100
+    else:  # MAE
+        d = np.abs(yt - p1) - np.abs(yt - p2)
+        
+    mean_d = np.mean(d)
+    
+    # Autocovariance
+    gamma = np.zeros(h)
+    for k in range(h):
+        if k == 0:
+            gamma[k] = np.mean((d - mean_d) ** 2)
+        else:
+            gamma[k] = np.mean((d[k:] - mean_d) * (d[:-k] - mean_d))
+            
+    var_d = (gamma[0] + 2 * np.sum(gamma[1:])) / T
+    if var_d <= 0:
+        var_d = 1e-12
+        
+    dm_stat = mean_d / np.sqrt(var_d)
+    
+    # HLN Correction factor
+    hln_factor = np.sqrt((T + 1 - 2 * h + h * (h - 1) / T) / T)
+    dm_stat_hln = hln_factor * dm_stat
+    
+    # Two-sided p-value
+    p_val = 2 * (1 - t.cdf(np.abs(dm_stat_hln), df=T-1))
+    if np.isnan(p_val):
+        p_val = 1.0
+        
+    return {
+        "DM_stat": float(dm_stat_hln),
+        "p_value": float(p_val),
+        "significant": bool(p_val < 0.05),
+    }
+
+
+def stratified_coverage(
+    features: pd.DataFrame,
+    y_true: list[float],
+    lo: list[float],
+    hi: list[float]
+) -> dict[str, Any]:
+    """Computes empirical coverage stratified by hour, day of week, season, and event flag."""
+    df = features.copy()
+    df["y_true"] = y_true
+    df["lo"] = lo
+    df["hi"] = hi
+    df["covered"] = (df["y_true"] >= df["lo"]) & (df["y_true"] <= df["hi"])
+    
+    # 1. Hour of day
+    hour_cov = {int(k): float(v) for k, v in df.groupby("hour")["covered"].mean().to_dict().items()}
+    
+    # 2. Day of week
+    dow_cov = {int(k): float(v) for k, v in df.groupby("dow")["covered"].mean().to_dict().items()}
+    
+    # 3. Season
+    def get_season(month):
+        if month in [12, 1, 2]:
+            return "Winter"
+        elif month in [3, 4, 5]:
+            return "Spring"
+        elif month in [6, 7, 8]:
+            return "Summer"
+        else:
+            return "Fall"
+            
+    df["season"] = df["month"].apply(get_season)
+    season_cov = {str(k): float(v) for k, v in df.groupby("season")["covered"].mean().to_dict().items()}
+    
+    # 4. Event flag
+    event_cov_raw = df.groupby("event_flag", dropna=False)["covered"].mean()
+    event_cov = {str(k) if pd.notna(k) else "Normal": float(v) for k, v in event_cov_raw.items()}
+    
+    return {
+        "hour": hour_cov,
+        "dow": dow_cov,
+        "season": season_cov,
+        "event_flag": event_cov
+    }
+

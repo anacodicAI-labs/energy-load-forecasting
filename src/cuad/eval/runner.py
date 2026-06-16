@@ -7,34 +7,37 @@ import pandas as pd
 
 from cuad.config.settings import get_settings
 from cuad.eval.baselines import run_baseline
-from cuad.eval.metrics import coverage, mape, point_metrics, rmse, sharpness, winkler
+from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, cwc, energy_score, dm_test
 from cuad.eval.results import write_results
 from cuad.orchestration.pipeline_runner import run_pipeline
 
-BASELINES = ("seasonal_naive", "lightgbm_only", "constant_width", "cuad")
+BASELINES = ("seasonal_naive", "sarima", "quantile", "lightgbm_only", "constant_width", "cuad")
 
 
-def evaluate(method: str, dataset: str = "iso_ne", tasks: list[str] | None = None) -> dict:
-    tasks = tasks or ["point", "probabilistic"]
+def evaluate(method: str, horizon: int = 24, dataset: str = "iso_ne") -> dict:
     s = get_settings()
     if not s.features_path.is_file():
         from cuad.data.feature_builder import build_dataset
-
         build_dataset(s)
     features = pd.read_parquet(s.features_path)
-    horizon = 24
 
     if method == "cuad_panelcast":
         state = run_pipeline(region=s.data_region, horizon=horizon, ensure_data=False)
-        test = features.tail(48)
+        test = features.tail(horizon * 2)
         y_true = test["load_mw"].head(len(state["point"])).tolist()
+        lo = state["interval"]["lo"]
+        hi = state["interval"]["hi"]
+        point = state["point"]
         row = {
             "method": "cuad",
+            "horizon": horizon,
             "dataset": dataset,
-            **point_metrics(y_true, state["point"]),
-            "coverage_90": coverage(y_true, state["interval"]["lo"], state["interval"]["hi"]),
-            "sharpness": sharpness(state["interval"]["lo"], state["interval"]["hi"]),
-            "winkler": winkler(y_true, state["interval"]["lo"], state["interval"]["hi"]),
+            **point_metrics(y_true, point),
+            "PICP": picp(y_true, lo, hi),
+            "PINAW": pinaw(y_true, lo, hi),
+            "CWC": cwc(y_true, lo, hi, alpha=s.alpha),
+            "Winkler": winkler(y_true, lo, hi, alpha=s.alpha),
+            "Energy_Score": energy_score(y_true, lo, hi),
             "run_id": state["run_id"],
         }
         return row
@@ -42,28 +45,85 @@ def evaluate(method: str, dataset: str = "iso_ne", tasks: list[str] | None = Non
     raw = run_baseline(method, features, horizon)
     y_true = raw["y_true"]
     y_hat = raw["point"]
-    row: dict = {"method": method, "dataset": dataset, **point_metrics(y_true, y_hat)}
+    row: dict = {
+        "method": method,
+        "horizon": horizon,
+        "dataset": dataset,
+        **point_metrics(y_true, y_hat)
+    }
     if "lo" in raw and "hi" in raw:
-        row["coverage_90"] = coverage(y_true, raw["lo"], raw["hi"])
-        row["sharpness"] = sharpness(raw["lo"], raw["hi"])
-        row["winkler"] = winkler(y_true, raw["lo"], raw["hi"])
+        lo = raw["lo"]
+        hi = raw["hi"]
+        row["PICP"] = picp(y_true, lo, hi)
+        row["PINAW"] = pinaw(y_true, lo, hi)
+        row["CWC"] = cwc(y_true, lo, hi, alpha=s.alpha)
+        row["Winkler"] = winkler(y_true, lo, hi, alpha=s.alpha)
+        row["Energy_Score"] = energy_score(y_true, lo, hi)
     else:
-        row["coverage_90"] = None
-        row["sharpness"] = None
+        row["PICP"] = None
+        row["PINAW"] = None
+        row["CWC"] = None
+        row["Winkler"] = None
+        row["Energy_Score"] = None
     return row
 
 
 def run_evaluation(*, write_table: bool = True) -> dict:
     s = get_settings()
-    rows = []
-    for name in BASELINES:
-        rows.append(evaluate(name))
-    payload = {"dataset": "iso_ne", "rows": rows}
+    horizons = [1, 4, 12, 24, 48]
+    all_rows = []
+    
+    # Check that feature data exists
+    if not s.features_path.is_file():
+        from cuad.data.feature_builder import build_dataset
+        build_dataset(s)
+        
+    features = pd.read_parquet(s.features_path)
+    
+    for h in horizons:
+        horizon_rows = []
+        for name in BASELINES:
+            try:
+                row = evaluate(name, horizon=h)
+                horizon_rows.append(row)
+            except Exception as e:
+                print(f"Error evaluating {name} at horizon {h}: {e}")
+                
+        # Run Diebold-Mariano test comparing CUAD to each baseline
+        cuad_row = next((r for r in horizon_rows if r["method"] == "cuad"), None)
+        if cuad_row is not None:
+            try:
+                cuad_raw = run_baseline("cuad", features, h)
+                cuad_point = cuad_raw["point"]
+                y_true = cuad_raw["y_true"]
+                
+                for row in horizon_rows:
+                    if row["method"] == "cuad":
+                        row["DM_p_value"] = None
+                        row["DM_stat"] = None
+                        continue
+                    
+                    try:
+                        base_raw = run_baseline(row["method"], features, h)
+                        base_point = base_raw["point"]
+                        dm_res = dm_test(y_true, cuad_point, base_point, h=1, crit="MAE")
+                        row["DM_p_value"] = dm_res["p_value"]
+                        row["DM_stat"] = dm_res["DM_stat"]
+                    except Exception as e:
+                        row["DM_p_value"] = None
+                        row["DM_stat"] = None
+            except Exception as e:
+                print(f"Error running DM test at horizon {h}: {e}")
+                
+        all_rows.extend(horizon_rows)
+        
+    payload = {"dataset": s.data_region, "rows": all_rows}
     out = s.project_root / "results" / "cuad_metrics.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    
     if write_table:
-        write_results(rows)
+        write_results(all_rows)
     return payload
 
 
