@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import time
+import pandas as pd
+
+from cuad.agents.base import FEATURE_COLS, AgentConfig, BaseAgent
+from cuad.data.schemas import AgentOutput
+
+
+class QuantileAgent(BaseAgent):
+    name = "quantile"
+
+    def __init__(self) -> None:
+        self.model_mid = None
+        self.model_low = None
+        self.model_high = None
+        self.history: pd.Series | None = None
+        self.cols: list[str] = []
+
+    def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> QuantileAgent:
+        import lightgbm as lgb
+
+        self.cols = [c for c in FEATURE_COLS if c in X.columns]
+        hp = cfg.hyperparams
+        base = dict(
+            n_estimators=int(hp.get("n_estimators", 200)),
+            learning_rate=float(hp.get("learning_rate", 0.05)),
+            num_leaves=int(hp.get("num_leaves", 31)),
+            verbose=-1,
+        )
+        
+        # Fit median (0.5), low quantile (alpha/2), high quantile (1 - alpha/2)
+        alpha = float(hp.get("alpha", 0.1))
+        q_low_val = alpha / 2.0
+        q_high_val = 1.0 - alpha / 2.0
+        
+        self.model_mid = lgb.LGBMRegressor(objective="quantile", alpha=0.5, **base)
+        self.model_low = lgb.LGBMRegressor(objective="quantile", alpha=q_low_val, **base)
+        self.model_high = lgb.LGBMRegressor(objective="quantile", alpha=q_high_val, **base)
+        
+        self.model_mid.fit(X[self.cols], y)
+        self.model_low.fit(X[self.cols], y)
+        self.model_high.fit(X[self.cols], y)
+        
+        self.history = y.copy()
+        return self
+
+    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
+        t0 = time.perf_counter()
+        row = X.iloc[[-1]]
+        y1 = float(self.model_mid.predict(row[self.cols])[0])
+        hist = self.history if self.history is not None else pd.Series([y1])
+        y_hat = self._multi_step(y1, hist, horizon)
+        
+        y1_low = float(self.model_low.predict(row[self.cols])[0])
+        y1_high = float(self.model_high.predict(row[self.cols])[0])
+        
+        q_low_seq = self._multi_step(y1_low, hist, horizon)
+        q_high_seq = self._multi_step(y1_high, hist, horizon)
+        
+        return AgentOutput(
+            agent=self.name,
+            y_hat=y_hat,
+            quantiles={
+                0.05: q_low_seq,
+                0.95: q_high_seq,
+                0.1: q_low_seq,
+                0.9: q_high_seq,
+            },
+            latency_ms=self._latency_ms(t0),
+            cost_usd=None,
+        )

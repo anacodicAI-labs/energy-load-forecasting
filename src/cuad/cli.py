@@ -20,6 +20,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_eval = sub.add_parser("eval", help="Run evaluation metrics + benchmark table")
     p_eval.add_argument("--benchmark", action="store_true")
+    p_eval.add_argument("--ablation", action="store_true", help="Run agent and conformal ablation studies")
+    p_eval.add_argument("--multiregion", action="store_true", help="Run multi-region evaluation across ISO-NE, PJM, MISO")
 
     p_cv_eval = sub.add_parser("cv-eval", help="Time-series CV evaluation on train split")
     p_cv_eval.add_argument("--agent", default=None, help="Single agent (default: full panel)")
@@ -65,6 +67,51 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "eval":
+        import pandas as pd
+        from cuad.config.settings import get_settings
+        s = get_settings()
+
+        if args.ablation:
+            import json
+            from cuad.eval.ablation import run_agent_ablation, run_conformal_ablation
+            from cuad.data.feature_builder import build_dataset
+            
+            if not s.features_path.is_file():
+                build_dataset(s)
+                
+            features = pd.read_parquet(s.features_path)
+            print("Running Agent Ablation Study...")
+            agent_res = run_agent_ablation(features)
+            print("Running Conformal Mode Ablation Study...")
+            conf_res = run_conformal_ablation(features)
+            
+            ablation_dir = s.project_root / "results"
+            ablation_dir.mkdir(exist_ok=True)
+            with open(ablation_dir / "ablation_agent.json", "w", encoding="utf-8") as f:
+                json.dump(agent_res, f, indent=2)
+            with open(ablation_dir / "ablation_conformal.json", "w", encoding="utf-8") as f:
+                json.dump(conf_res, f, indent=2)
+                
+            print("\n### Agent Ablation Results ###")
+            print("| Variant | MAPE | PICP | PINAW | CWC | Winkler |")
+            print("|---|---|---|---|---|---|")
+            for r in agent_res["results"]:
+                print(f"| {r['Variant']} | {r['MAPE']:.2f} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['CWC']:.3f} | {r['Winkler']:.2f} |")
+                
+            print("\n### Conformal Mode Ablation Results ###")
+            print("| Mode | PICP | PINAW | CWC | Winkler |")
+            print("|---|---|---|---|---|")
+            for r in conf_res["results"]:
+                print(f"| {r['Mode']} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['CWC']:.3f} | {r['Winkler']:.2f} |")
+                
+            print(f"\nSaved JSON results to {ablation_dir}/")
+            return 0
+            
+        if args.multiregion:
+            from scripts.run_multiregion import run_multiregion
+            run_multiregion()
+            return 0
+
         from cuad.eval.runner import run_benchmark, run_evaluation
 
         if args.benchmark:
