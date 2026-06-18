@@ -2,14 +2,58 @@
 
 **Calibrated Uncertainty from Agent Disagreement for Short-Term Load Forecasting**
 
-Research codebase for [CUAD](https://github.com/anacodicAI-labs/cuad-stlf): a panel of heterogeneous forecast models whose **disagreement** is conformally calibrated into **honest prediction intervals** for hourly grid load (ISO-NE and public benchmarks).
+CUAD-STLF is a research system that runs a panel of heterogeneous forecast models, uses their **inter-agent disagreement as a spread signal**, and calibrates it with **conformal prediction** to produce honest, coverage-guaranteed prediction intervals for hourly electricity grid load.
+
+Supported grids: **ISO-NE**, **PJM**, **MISO**, **CAISO**, **NYISO**, **ERCOT**, **SPP** (via EIA Open Data). Falls back to synthetic demo data with zero credentials.
+
+---
+
+## Table of Contents
+
+- [How It Works](#how-it-works)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Project Structure](#project-structure)
+- [Model Panel (Agents)](#model-panel-agents)
+- [Feature Engineering](#feature-engineering)
+- [Uncertainty & Conformal Calibration](#uncertainty--conformal-calibration)
+- [Evaluation Metrics](#evaluation-metrics)
+- [CLI Reference](#cli-reference)
+- [Configuration](#configuration)
+- [REST API](#rest-api)
+- [Development & Testing](#development--testing)
+- [Citation](#citation)
+- [License](#license)
+
+---
+
+## How It Works
+
+The pipeline runs in **5 sequential stages** (R1 → R5), orchestrated via [LangGraph](https://github.com/langchain-ai/langgraph):
+
+```
+R1 Ingest      →   R2 Panel      →   R3 Aggregate   →   R4 Calibrate   →   R5 Output
+─────────────      ──────────────     ─────────────────  ───────────────    ──────────
+Load & split       Run all model      Point forecast +   Conformal          Write audit
+features.parquet   agents in          inter-agent        calibration of     bundle →
++ splits.json      parallel           disagreement       spread → PI        runs/<id>/
+```
+
+Each run writes a fully auditable bundle to `runs/<run_id>/` containing `r1_features.json` through `r5_output.json` and a `meta/index.json` manifest. Any stage can be resumed from a prior run with `--from-run`.
 
 ---
 
 ## Requirements
 
-- Python 3.10+
-- Optional: `ISO_NE_USERNAME` / `ISO_NE_PASSWORD` in `.env` for live ISO-NE pulls (otherwise synthetic demo load is used)
+- **Python 3.10+**
+- Optional credentials (all fall back to synthetic demo data if missing):
+  - `ISO_NE_USERNAME` / `ISO_NE_PASSWORD` — ISO-NE Web Services API
+  - `EIA_API_KEY` — EIA Open Data (for PJM, MISO, CAISO, NYISO, ERCOT, SPP)
+  - `NOAA_TOKEN` — NOAA CDO weather (future use)
+- Optional extras:
+  - `torch>=2.0` for the LSTM agent (`pip install -e ".[dl]"`)
+  - `chronos-forecasting>=1.4.0` for the Foundation TS agent (`pip install -e ".[foundation]"`)
 
 ---
 
@@ -18,111 +62,321 @@ Research codebase for [CUAD](https://github.com/anacodicAI-labs/cuad-stlf): a pa
 ```bash
 git clone https://github.com/anacodicAI-labs/cuad-stlf.git
 cd cuad-stlf
+
 python3 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
-cp .env.example .env        # add credentials if available
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+
+pip install -e ".[dev]"          # core + dev deps
+# pip install -e ".[dev,dl,foundation]"  # + LSTM + Chronos
+
+cp .env.example .env             # add API credentials if available
 ```
 
 ---
 
-## Quick start
+## Quick Start
 
 ```bash
-# 1. Build hourly feature table + temporal splits (spec)
+# 1. Build the hourly feature table and temporal train/cal/test splits
 python main.py build-data
 
-# 2. Run full forecast pipeline → auditable run bundle (spec)
+# 2. Run the full R1→R5 pipeline (24-hour horizon)
 python main.py run --region ISO-NE --horizon 24
 
-# 3. Evaluation metrics (spec)
+# 3. Evaluate on the held-out test split
 python main.py eval
 
-# 4. HTTP API
+# 4. (Optional) start the REST API
 python main.py serve
-# GET  http://localhost:8000/health
-# POST http://localhost:8000/forecast  {"region":"ISO-NE","horizon":24}
+#   GET  http://localhost:8000/health
+#   POST http://localhost:8000/forecast  {"region":"ISO-NE","horizon":24}
 ```
 
-Each pipeline run writes artifacts under `runs/<run_id>/` (`r1_features.json` … `r5_output.json`, `meta/index.json`).
+> **No credentials?** Set `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING=true` (the default) and the pipeline uses synthetically generated load & weather data automatically.
 
 ---
 
-## Project structure
+## Project Structure
 
 ```
 cuad-stlf/
-├── main.py                 CLI entry point
-├── pyproject.toml          dependencies & package metadata
-├── data/
-│   ├── raw/                cached ISO-NE + weather pulls (gitignored)
-│   └── processed/          features.parquet, splits.json
-├── runs/                   per-run audit bundles (gitignored)
-├── results/                evaluation outputs (gitignored)
-├── scripts/                offline data utilities
+├── main.py                        CLI entry point
+├── pyproject.toml                 package metadata & dependencies
+├── .env.example                   environment variable reference
+│
 ├── src/cuad/
-│   ├── data/               ingestion, features, splits, leakage audit
-│   ├── agents/             model panel (Ridge, LightGBM, LSTM, foundation TS)
-│   ├── uncertainty/        disagreement + conformal calibration
-│   ├── orchestration/      staged pipeline + audit I/O
-│   ├── eval/               metrics & benchmark runner
-│   ├── api/                FastAPI service
-│   └── mcp/                MCP tool stubs (demo)
-└── tests/
+│   ├── cli.py                     argparse CLI dispatcher
+│   ├── config/
+│   │   └── settings.py            pydantic-settings config (env → typed)
+│   │
+│   ├── data/
+│   │   ├── feature_builder.py     hourly feature table construction
+│   │   ├── splits.py              temporal train / cal / test splits
+│   │   ├── leakage_audit.py       future-leakage guard
+│   │   ├── schemas.py             Pydantic data models
+│   │   ├── cache.py               config-hash caching
+│   │   └── sources/
+│   │       ├── iso_ne.py          ISO-NE Web Services ingestion
+│   │       ├── eia.py             EIA Open Data ingestion
+│   │       ├── weather.py         Open-Meteo / NOAA weather
+│   │       └── calendar.py        holidays, weekends, Fourier time features
+│   │
+│   ├── agents/
+│   │   ├── base.py                BaseAgent ABC (fit / predict interface)
+│   │   ├── registry.py            agent factory / discovery
+│   │   ├── ridge.py               Ridge regression
+│   │   ├── lightgbm_agent.py      LightGBM gradient boosting
+│   │   ├── xgboost_agent.py       XGBoost gradient boosting
+│   │   ├── lstm_agent.py          LSTM (requires torch)
+│   │   ├── sarima_agent.py        SARIMA (statsmodels)
+│   │   ├── quantile_agent.py      Quantile regression
+│   │   ├── foundation_ts.py       Amazon Chronos foundation model
+│   │   ├── tuning.py              time-series CV hyperparameter search
+│   │   └── tools.py               shared agent utilities
+│   │
+│   ├── uncertainty/
+│   │   ├── conformal.py           split / two-sided / ACI conformal calibration
+│   │   ├── disagreement.py        inter-agent spread computation
+│   │   ├── aggregate.py           panel → point forecast + spread
+│   │   ├── attribution.py         agent contribution attribution
+│   │   └── schemas.py             Interval schema
+│   │
+│   ├── orchestration/
+│   │   ├── pipeline_runner.py     top-level run_pipeline() entrypoint
+│   │   ├── graph.py               LangGraph DAG definition
+│   │   ├── nodes/                 R1–R5 LangGraph node implementations
+│   │   ├── audit.py               run-bundle read / write helpers
+│   │   ├── artifact_layout.py     run directory schema
+│   │   ├── gate.py                optional human-in-the-loop gate
+│   │   └── state.py               ForecastState TypedDict
+│   │
+│   ├── eval/
+│   │   ├── metrics.py             MAPE, RMSE, MAE, PICP, PINAW, CWC, Winkler, DM-test, Energy Score
+│   │   ├── runner.py              run_evaluation() / run_benchmark()
+│   │   ├── ablation.py            agent & conformal mode ablation studies
+│   │   ├── time_series_cv.py      walk-forward CV evaluation & tuning
+│   │   ├── baselines.py           naive / persistence baselines
+│   │   ├── grid_ops.py            grid-operator risk metrics
+│   │   ├── plots.py               matplotlib visualization helpers
+│   │   └── results.py             results serialisation
+│   │
+│   ├── api/
+│   │   └── app.py                 FastAPI service (/health, /forecast)
+│   └── mcp/
+│       └── server.py              MCP stdio server stubs
+│
+├── scripts/
+│   ├── build_features.py          offline feature build script
+│   ├── pull_iso_ne.py             standalone ISO-NE data pull
+│   ├── pull_weather.py            standalone weather pull
+│   └── run_multiregion.py         multi-region evaluation sweep
+│
+├── data/
+│   ├── raw/                       cached API responses (gitignored)
+│   └── processed/                 features.parquet + splits.json
+│
+├── runs/                          per-run audit bundles (gitignored)
+├── results/                       evaluation outputs (gitignored)
+├── saved_models/                  persisted agent checkpoints (gitignored)
+└── tests/                         pytest test suite
 ```
-
-Design specs: [`../docs/prd/`](../docs/prd/) (parent monorepo).
 
 ---
 
-## CLI
+## Model Panel (Agents)
+
+All agents implement a common [`BaseAgent`](src/cuad/agents/base.py) interface with `fit(X, y, cfg)` and `predict(X, horizon)` methods and can be serialised / resumed with `save()` / `load()`.
+
+| Agent | Key | Notes |
+|-------|-----|-------|
+| Ridge Regression | `ridge` | L2-regularised linear baseline; always available |
+| LightGBM | `lightgbm` | Gradient-boosted trees; fast, strong default |
+| XGBoost | `xgboost` | Alternative GBDT; optional panel member |
+| LSTM | `lstm` | Sequence model with 168 h lookback; requires `torch` |
+| SARIMA | `sarima` | Seasonal ARIMA via statsmodels |
+| Quantile Regression | `quantile` | Scikit-learn `QuantileRegressor` |
+| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model |
+
+Default panel (from `.env`): `ridge, lightgbm, lstm, foundation_ts`
+
+Configure via `PANELCAST_AGENTS_PANEL=ridge,lightgbm,xgboost` or similar.
+
+---
+
+## Feature Engineering
+
+Features are built in [`feature_builder.py`](src/cuad/data/feature_builder.py) from hourly load + weather + calendar data. All lag and rolling features are shifted by ≥1 hour to **prevent target leakage** (verified by an automated leakage audit before saving).
+
+| Category | Features |
+|----------|----------|
+| **Load lags** | `load_lag_1`, `load_lag_2`, `load_lag_6`, `load_lag_12`, `load_lag_24`, `load_lag_48`, `load_lag_168` |
+| **Rolling stats** | `load_roll_mean_24`, `load_roll_std_24`, `load_roll_mean_168`, `load_roll_max_24`, `load_roll_min_24` |
+| **Load gradients** | `load_diff_1` (1 h Δ), `load_diff_24` (24 h Δ) |
+| **Weather** | `temp_c`, `wind_ms`, `humidity`, `precip` |
+| **Degree days** | `hdd` (heating), `cdd` (cooling) |
+| **Calendar** | `hour`, `dow`, `month`, `is_holiday`, `is_weekend` |
+| **Fourier time** | `sin_hour`, `cos_hour`, `sin_dow`, `cos_dow`, `sin_month`, `cos_month` |
+| **Interaction** | `temp_x_hour` |
+| **Event flag** | `holiday`, `heatwave` (temp ≥ 95th pct), `storm` (precip > 5 mm), `normal` |
+
+Data splits: **70% train / 15% calibration / 15% test** (configurable). Splits are strictly temporal (no shuffling).
+
+---
+
+## Uncertainty & Conformal Calibration
+
+Inter-agent disagreement (standard deviation of panel predictions) is used as the spread signal `s`. The calibration split determines a scalar `q̂` such that the resulting prediction interval achieves the target coverage `1 - α`.
+
+Three conformal modes are available via `PANELCAST_UNCERTAINTY_MODE`:
+
+| Mode | Description |
+|------|-------------|
+| `split` | Standard split conformal — normalised residual quantile on cal split |
+| `constant` | Constant-width interval — absolute residual quantile |
+| `two_sided` | Asymmetric lower/upper conformal quantiles |
+| `aci` | Adaptive Conformal Inference — online α adaptation via step size `gamma` |
+
+At test time the interval is: `[point − q̂·spread, point + q̂·spread]`
+
+Default: `alpha=0.1` (90% prediction interval), `mode=split`.
+
+---
+
+## Evaluation Metrics
+
+### Point Forecast
+
+| Metric | Description |
+|--------|-------------|
+| **MAPE** | Mean Absolute Percentage Error |
+| **RMSE** | Root Mean Squared Error |
+| **MAE** | Mean Absolute Error |
+
+### Probabilistic / Interval
+
+| Metric | Description |
+|--------|-------------|
+| **PICP** | Prediction Interval Coverage Probability |
+| **PINAW** | Prediction Interval Normalised Average Width |
+| **CWC** | Coverage-Width Criterion (penalises undercoverage) |
+| **Winkler** | Winkler interval score |
+| **Energy Score** | Proper scoring rule (uniform PI sample approximation) |
+
+### Statistical Tests
+
+- **Diebold-Mariano (HLN)** — pairwise forecast accuracy comparison
+- **Stratified coverage** — PICP broken down by hour, day-of-week, season, and event flag
+
+---
+
+## CLI Reference
 
 | Command | Description |
 |---------|-------------|
-| `python main.py build-data` | Fetch/load data, build `data/processed/features.parquet` |
-| `python main.py run --horizon 24` | Full R1→R5 pipeline; prints point forecast + interval |
+| `python main.py build-data` | Fetch/load raw data, build `features.parquet` + `splits.json` |
+| `python main.py build-data --days 365` | Limit to last N days |
+| `python main.py run` | Full R1→R5 pipeline (default: ISO-NE, 24 h horizon) |
+| `python main.py run --region PJM --horizon 48` | Custom region & horizon |
 | `python main.py run --dry-run` | Validate wiring without forecasting |
-| `python main.py eval` | Write `results/cuad_metrics.json` |
-| `python main.py serve` | Start FastAPI on port 8000 (override with `PANELCAST_IF_API_PORT`) |
+| `python main.py run --from-run <id> --stage r3` | Resume from a prior run at stage R3 |
+| `python main.py eval` | Standard evaluation → `results/cuad_metrics.json` |
+| `python main.py eval --benchmark` | Full benchmark table |
+| `python main.py eval --ablation` | Agent & conformal mode ablation studies |
+| `python main.py eval --multiregion` | Sweep across ISO-NE, PJM, MISO |
+| `python main.py cv-eval` | Walk-forward CV on train split (all agents) |
+| `python main.py cv-eval --agent ridge --fast` | Single agent, fast mode |
+| `python main.py cv-tune` | Hyperparameter search via time-series CV |
+| `python main.py cv-tune --agent lightgbm --metric RMSE` | Target agent & metric |
+| `python main.py serve` | FastAPI on port 8000 |
+| `python main.py mcp` | MCP stdio server |
 
-Equivalent after install: `cuad build-data`, `cuad run`, etc.
+After `pip install -e .`: replace `python main.py` with `cuad`.
 
 ---
 
 ## Configuration
 
-Environment variables (see `.env.example`):
+Copy `.env.example` to `.env` and fill in credentials. All variables are optional — the pipeline falls back to synthetic data when credentials are absent.
 
-| Variable | Purpose |
-|----------|---------|
-| `ISO_NE_USERNAME`, `ISO_NE_PASSWORD` | ISO-NE Web Services API |
-| `NOAA_TOKEN` | Optional NOAA CDO (future pulls) |
-| `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING` | `true` = demo data when ISO-NE unavailable |
-| `PANELCAST_AGENTS_PANEL` | Comma-separated agent list |
-| `PANELCAST_UNCERTAINTY_ALPHA` | `0.1` → 90% prediction interval |
-| `PANELCAST_ORCH_RUNS_DIR` | Audit bundle directory (default: `runs`) |
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ISO_NE_USERNAME` | — | ISO-NE Web Services username |
+| `ISO_NE_PASSWORD` | — | ISO-NE Web Services password |
+| `EIA_API_KEY` | — | EIA Open Data key (non-ISO-NE regions) |
+| `NOAA_TOKEN` | — | NOAA CDO token (future weather pulls) |
+| `PANELCAST_DATA_REGION` | `ISO-NE` | Target grid region |
+| `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING` | `true` | Demo mode fallback |
+| `PANELCAST_DATA_WEATHER_STATION` | `BOS` | ICAO / station code |
+| `PANELCAST_DATA_LAGS` | `24,48,168` | Comma-separated lag hours |
+| `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction |
+| `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction |
+| `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,lstm,foundation_ts` | Active agents |
+| `PANELCAST_AGENTS_USE_TUNED_PARAMS` | `false` | Load params from `results/best_params.json` |
+| `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |
+| `PANELCAST_UNCERTAINTY_ALPHA` | `0.1` | Miscoverage rate (0.1 → 90% PI) |
+| `PANELCAST_UNCERTAINTY_MODE` | `split` | `split` / `constant` / `aci` |
+| `PANELCAST_UNCERTAINTY_ACI_GAMMA` | `0.005` | ACI step size |
+| `PANELCAST_CV_N_FOLDS` | `5` | Walk-forward CV folds |
+| `PANELCAST_CV_TUNE_METRIC` | `MAPE` | Tuning objective: `MAPE` / `RMSE` / `MAE` |
+| `PANELCAST_ORCH_RUNS_DIR` | `runs` | Audit bundle directory |
+| `PANELCAST_IF_API_PORT` | `8000` | FastAPI port |
 
 ---
 
-## Development
+## REST API
+
+Start with `python main.py serve` (port 8000).
+
+```
+GET /health
+→ {"status": "ok"}
+
+POST /forecast
+Content-Type: application/json
+{"region": "ISO-NE", "horizon": 24}
+
+→ {
+    "run_id": "...",
+    "point": [...],                   # 24 hourly MW forecasts
+    "interval": {"lo": [...], "hi": [...], "alpha": 0.1, "q_hat": ...},
+    "disagreement": [...],
+    "audit_path": "runs/..."
+  }
+```
+
+---
+
+## Development & Testing
 
 ```bash
+# Install dev extras (includes pytest + httpx + torch)
+pip install -e ".[dev]"
+
+# Run tests
 pytest tests/ -q
-pip install -e ".[dev,dl,orch]"   # optional PyTorch + LangGraph
+
+# Fast CV check (fewer folds, coarser step)
+python main.py cv-eval --fast
+
+# Agent ablation
+python main.py eval --ablation
 ```
+
+Run bundle artifacts are written to `runs/` (gitignored). Evaluation outputs go to `results/` (gitignored). Trained model checkpoints go to `saved_models/` (gitignored).
 
 ---
 
 ## Citation
 
-If you use this code, cite the CUAD method (paper in preparation):
+If you use this code, please cite (paper in preparation):
 
-> CUAD: Calibrated Uncertainty from Agent Disagreement for Short-Term Load Forecasting.
-
+```
+CUAD: Calibrated Uncertainty from Agent Disagreement for Short-Term Load Forecasting.
 Code: https://github.com/anacodicAI-labs/cuad-stlf
+```
 
 ---
 
 ## License
 
-TBD — check repository default license before redistribution.
+TBD — check the repository default license before redistribution.
