@@ -27,6 +27,8 @@ class QuantileAgent(BaseAgent):
             learning_rate=float(hp.get("learning_rate", 0.05)),
             num_leaves=int(hp.get("num_leaves", 31)),
             verbose=-1,
+            n_jobs=1,
+            random_state=int(hp.get("random_state", 42)),
         )
 
         # Fit median (0.5), low quantile (alpha/2), high quantile (1 - alpha/2)
