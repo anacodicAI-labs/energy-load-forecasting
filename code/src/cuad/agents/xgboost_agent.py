@@ -21,7 +21,7 @@ class XGBoostAgent(BaseAgent):
         self.model = None
         self.history: pd.Series | None = None
         self.cols: list[str] = []
-        self.fallback_agent = None
+        self.fallback_agent: LightGBMAgent | None = None
 
     def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> XGBoostAgent:
         if not HAS_XGBOOST:
@@ -31,7 +31,7 @@ class XGBoostAgent(BaseAgent):
 
         self.cols = [c for c in FEATURE_COLS if c in X.columns]
         hp = cfg.hyperparams
-        
+
         self.model = xgb.XGBRegressor(
             n_estimators=int(hp.get("n_estimators", 200)),
             learning_rate=float(hp.get("learning_rate", 0.05)),
@@ -43,6 +43,10 @@ class XGBoostAgent(BaseAgent):
         self.history = y.copy()
         return self
 
+    def _predict_row(self, row_df: pd.DataFrame) -> float:
+        cols = [c for c in self.cols if c in row_df.columns]
+        return float(self.model.predict(row_df[cols])[0])
+
     def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
         t0 = time.perf_counter()
         if self.fallback_agent is not None:
@@ -50,11 +54,9 @@ class XGBoostAgent(BaseAgent):
             out.agent = self.name
             return out
 
-        row = X.iloc[[-1]]
-        y1 = float(self.model.predict(row[self.cols])[0])
-        hist = self.history if self.history is not None else pd.Series([y1])
-        y_hat = self._multi_step(y1, hist, horizon)
-        
+        y_hat = self._recursive_multi_step(
+            X, horizon, self._predict_row, history=self.history
+        )
         return AgentOutput(
             agent=self.name,
             y_hat=y_hat,

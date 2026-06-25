@@ -4,8 +4,8 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from scipy.stats import t
-
 
 from cuad.data.schemas import AgentOutput
 
