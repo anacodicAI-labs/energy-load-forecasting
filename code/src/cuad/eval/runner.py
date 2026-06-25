@@ -10,14 +10,12 @@ from cuad.eval.baselines import run_baseline
 from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, cwc, energy_score, dm_test
 from cuad.eval.results import write_results
 from cuad.orchestration.pipeline_runner import run_pipeline
-from cuad.config.settings import seed_everything
 
 BASELINES = ("seasonal_naive", "sarima", "quantile", "lightgbm_only", "constant_width", "cuad")
 
 
 def evaluate(method: str, horizon: int = 24, dataset: str = "iso_ne") -> dict:
     s = get_settings()
-    seed_everything(s.random_seed)
     if not s.features_path.is_file():
         from cuad.data.feature_builder import build_dataset
         build_dataset(s)
@@ -72,7 +70,6 @@ def evaluate(method: str, horizon: int = 24, dataset: str = "iso_ne") -> dict:
 
 def run_evaluation(*, write_table: bool = True) -> dict:
     s = get_settings()
-    seed_everything(s.random_seed)
     horizons = [1, 4, 12, 24, 48]
     all_rows = []
     

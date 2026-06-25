@@ -5,7 +5,6 @@ import time
 import pandas as pd
 
 from cuad.agents.base import FEATURE_COLS, AgentConfig, BaseAgent
-from cuad.config.settings import get_settings
 from cuad.data.schemas import AgentOutput
 
 
@@ -28,7 +27,6 @@ class LightGBMAgent(BaseAgent):
             n_estimators=int(hp.get("n_estimators", 200)),
             learning_rate=float(hp.get("learning_rate", 0.05)),
             num_leaves=int(hp.get("num_leaves", 31)),
-            random_state=get_settings().random_seed,
             verbose=-1,
         )
         self.model = lgb.LGBMRegressor(**base)
