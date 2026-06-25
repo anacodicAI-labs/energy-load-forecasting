@@ -3,12 +3,29 @@ from __future__ import annotations
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+import numpy as np
 import pandas as pd
 
 from cuad.config.settings import get_settings
 from cuad.agents.base import AgentConfig, FEATURE_COLS
 from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
 from cuad.data.schemas import AgentOutput
+
+
+def set_global_seeds(seed: int) -> None:
+    """Set random seeds for numpy, random, torch, and lightgbm for reproducibility."""
+    import random as _random
+    _random.seed(seed)
+    np.random.seed(seed)
+    try:
+        import torch
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+    except ImportError:
+        pass
 
 
 def _fit_predict_one(
@@ -18,7 +35,12 @@ def _fit_predict_one(
     horizon: int,
 ) -> AgentOutput:
     s = get_settings()
+    # Seed before every fit so results are deterministic regardless of call order
+    set_global_seeds(s.seed)
     hp = get_agent_hyperparams(agent_name, s)
+    # Propagate seed into agent hyperparams where applicable (sklearn, lgb, xgb)
+    if "random_state" not in hp:
+        hp = {**hp, "random_state": s.seed}
     agent = create_agent(agent_name, hyperparams=hp, settings=s)
     t0 = time.perf_counter()
     cfg = AgentConfig(horizon=horizon, hyperparams=hp)
@@ -61,7 +83,7 @@ def run_panel(
     else:
         panel = build_panel()
         names = [a.name for a in panel]
-        
+
     if parallel and len(names) > 1:
         outputs: list[AgentOutput | None] = [None] * len(names)
         with ThreadPoolExecutor(max_workers=len(names)) as pool:
