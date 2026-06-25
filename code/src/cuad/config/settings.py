@@ -72,6 +72,12 @@ class Settings(BaseSettings):
     api_port: int = Field(default=8000, validation_alias="PANELCAST_IF_API_PORT")
     mcp_enabled: bool = Field(default=False, validation_alias="PANELCAST_IF_MCP_ENABLED")
 
+    # Reproducibility
+    seed: int = Field(default=42, validation_alias="PANELCAST_SEED")
+
+    # Rolling-origin evaluation stride (hours between forecast origins in test set)
+    eval_roll_step: int = Field(default=24, validation_alias="PANELCAST_EVAL_ROLL_STEP")
+
     @property
     def data_dir(self) -> Path:
         return self.project_root / "data"
