@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import random
 from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -74,9 +72,6 @@ class Settings(BaseSettings):
     api_port: int = Field(default=8000, validation_alias="PANELCAST_IF_API_PORT")
     mcp_enabled: bool = Field(default=False, validation_alias="PANELCAST_IF_MCP_ENABLED")
 
-    # Reproducibility
-    random_seed: int = Field(default=42, validation_alias="PANELCAST_SEED")
-
     @property
     def data_dir(self) -> Path:
         return self.project_root / "data"
@@ -122,21 +117,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
-
-def seed_everything(seed: int | None = None) -> int:
-    """Seed all random number generators for reproducible results.
-
-    Call this once at pipeline/evaluation startup. Returns the seed used.
-    """
-    s = seed if seed is not None else get_settings().random_seed
-    random.seed(s)
-    np.random.seed(s)
-    try:
-        import torch
-        torch.manual_seed(s)
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(s)
-    except ImportError:
-        pass
-    return s
