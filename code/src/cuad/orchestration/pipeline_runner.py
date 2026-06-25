@@ -11,6 +11,7 @@ from cuad.orchestration.audit import load_artifact
 from cuad.orchestration.graph import build_graph
 from cuad.orchestration.nodes import r3_aggregate, r4_calibrate, r5_output, r2_panel
 from cuad.orchestration.state import ForecastState
+from cuad.config.settings import seed_everything
 
 STAGE_ORDER = ("r1_ingest", "r2_panel", "r3_aggregate", "r4_calibrate", "r5_output")
 STAGE_FN = {
@@ -82,6 +83,7 @@ def run_pipeline(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> ForecastState:
     s = get_settings()
+    seed_everything(s.random_seed)
     run_id = run_id or uuid.uuid4().hex[:12]
 
     if dry_run:
