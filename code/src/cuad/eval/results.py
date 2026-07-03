@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from cuad.config.settings import get_settings
+
+
+def render_markdown_table(rows: list[dict]) -> str:
+    if not rows:
+        return "| Method | Horizon | MAPE | RMSE | PICP | PINAW | CWC | Winkler | Energy Score | DM p-val |\n|---|---|---|---|---|---|---|---|---|---|\n"
+    cols = ["method", "horizon", "MAPE", "RMSE", "PICP", "PINAW", "CWC", "Winkler", "Energy_Score", "DM_p_value"]
+    header = "| " + " | ".join(c.replace("_", " ") for c in cols) + " |"
+    sep = "|" + "|".join(["---"] * len(cols)) + "|"
+    lines = [header, sep]
+    for r in rows:
+        vals = []
+        for c in cols:
+            val = r.get(c)
+            if val is None:
+                vals.append("-")
+            elif isinstance(val, float):
+                if c in ["MAPE", "RMSE", "Winkler", "Energy_Score"]:
+                    vals.append(f"{val:.2f}")
+                elif c == "DM_p_value":
+                    vals.append("<0.001" if val < 0.001 else f"{val:.3f}")
+                else:
+                    vals.append(f"{val:.3f}")
+            else:
+                vals.append(str(val))
+        lines.append("| " + " | ".join(vals) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def render_latex_table(rows: list[dict]) -> str:
+    if not rows:
+        return ""
+    body = []
+    for r in rows:
+        dm_val = r.get("DM_p_value")
+        dm_str = f"{dm_val:.3f}" if dm_val is not None else "-"
+        if dm_val is not None and dm_val < 0.001:
+            dm_str = "<0.001"
+            
+        picp_val = r.get("PICP")
+        picp_str = f"{picp_val:.3f}" if picp_val is not None else "-"
+        
+        pinaw_val = r.get("PINAW")
+        pinaw_str = f"{pinaw_val:.3f}" if pinaw_val is not None else "-"
+        
+        cwc_val = r.get("CWC")
+        cwc_str = f"{cwc_val:.3f}" if cwc_val is not None else "-"
+        
+        winkler_val = r.get("Winkler")
+        winkler_str = f"{winkler_val:.2f}" if winkler_val is not None else "-"
+        
+        es_val = r.get("Energy_Score")
+        es_str = f"{es_val:.2f}" if es_val is not None else "-"
+        
+        body.append(
+            f"{r.get('method', '')} & {r.get('horizon', 24)} & {r.get('MAPE', 0.0):.2f} & {r.get('RMSE', 0.0):.2f} & "
+            f"{picp_str} & {pinaw_str} & {cwc_str} & {winkler_str} & {es_str} & {dm_str} \\\\"
+        )
+    return (
+        "\\begin{tabular}{llrrrrrrrr}\n\\toprule\n"
+        "Method & Horizon & MAPE & RMSE & PICP & PINAW & CWC & Winkler & Energy Score & DM p-val \\\\\n\\midrule\n"
+        + "\n".join(body)
+        + "\n\\bottomrule\n\\end{tabular}\n"
+    )
+
+
+def write_results(rows: list[dict], *, out_dir: Path | None = None) -> tuple[Path, Path]:
+    s = get_settings()
+    out_dir = out_dir or (s.project_root / "results")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    md_path = out_dir / "RESULTS.md"
+    tex_path = out_dir / "RESULTS.tex"
+    md_path.write_text("# CUAD Benchmark Results\n\n" + render_markdown_table(rows), encoding="utf-8")
+    tex_path.write_text(render_latex_table(rows), encoding="utf-8")
+    return md_path, tex_path

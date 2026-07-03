@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import argparse
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="cuad", description="CUAD short-term load forecasting")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_build = sub.add_parser("build-data", help="PRD-1: fetch + features + splits")
+    p_build.add_argument("--days", type=int, default=None)
+
+    p_run = sub.add_parser("run", help="Full pipeline R1-R5")
+    p_run.add_argument("--region", default="ISO-NE")
+    p_run.add_argument("--horizon", type=int, default=24)
+    p_run.add_argument("--dry-run", action="store_true")
+    p_run.add_argument("--from-run", dest="from_run", default=None)
+    p_run.add_argument("--stage", default=None, help="Resume stage: r1..r5")
+
+    p_eval = sub.add_parser("eval", help="Run evaluation metrics + benchmark table")
+    p_eval.add_argument("--benchmark", action="store_true")
+    p_eval.add_argument("--ablation", action="store_true", help="Run agent and conformal ablation studies")
+    p_eval.add_argument("--multiregion", action="store_true", help="Run multi-region evaluation across ISO-NE, PJM, MISO")
+
+    p_cv_eval = sub.add_parser("cv-eval", help="Time-series CV evaluation on train split")
+    p_cv_eval.add_argument("--agent", default=None, help="Single agent (default: full panel)")
+    p_cv_eval.add_argument("--folds", type=int, default=None)
+    p_cv_eval.add_argument("--step", type=int, default=None)
+    p_cv_eval.add_argument("--fast", action="store_true", help="Fewer folds / coarser step for dev")
+
+    p_cv_tune = sub.add_parser("cv-tune", help="Hyperparameter tuning via time-series CV")
+    p_cv_tune.add_argument("--agent", default=None, help="Single agent (default: tunable panel)")
+    p_cv_tune.add_argument("--metric", default=None, choices=["MAPE", "RMSE", "MAE"])
+    p_cv_tune.add_argument("--fast", action="store_true")
+
+    p_serve = sub.add_parser("serve", help="Start FastAPI server")
+    p_serve.add_argument("--mcp", action="store_true", help="Also document MCP stdio entry")
+
+    sub.add_parser("mcp", help="Start MCP stdio server")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "build-data":
+        from cuad.data.feature_builder import build_dataset
+
+        features, splits = build_dataset(days=args.days)
+        print(f"Built {len(features)} rows → features.parquet")
+        print(f"Splits version={splits.get('version')}")
+        return 0
+
+    if args.cmd == "run":
+        from cuad.orchestration.pipeline_runner import run_pipeline
+
+        state = run_pipeline(
+            region=args.region,
+            horizon=args.horizon,
+            dry_run=args.dry_run,
+            from_run=args.from_run,
+            stage=args.stage,
+        )
+        print(f"run_id={state['run_id']} audit={state.get('audit_path')}")
+        if state.get("point"):
+            print(f"point[0]={state['point'][0]:.2f}")
+        if state.get("interval"):
+            print(f"interval lo/hi = {state['interval']['lo'][0]:.2f} / {state['interval']['hi'][0]:.2f}")
+        return 0
+
+    if args.cmd == "eval":
+        import pandas as pd
+        from cuad.config.settings import get_settings
+        s = get_settings()
+
+        if args.ablation:
+            import json
+            from cuad.eval.ablation import run_agent_ablation, run_conformal_ablation
+            from cuad.data.feature_builder import build_dataset
+            
+            if not s.features_path.is_file():
+                build_dataset(s)
+                
+            features = pd.read_parquet(s.features_path)
+            print("Running Agent Ablation Study...")
+            agent_res = run_agent_ablation(features)
+            print("Running Conformal Mode Ablation Study...")
+            conf_res = run_conformal_ablation(features)
+            
+            ablation_dir = s.project_root / "results"
+            ablation_dir.mkdir(exist_ok=True)
+            with open(ablation_dir / "ablation_agent.json", "w", encoding="utf-8") as f:
+                json.dump(agent_res, f, indent=2)
+            with open(ablation_dir / "ablation_conformal.json", "w", encoding="utf-8") as f:
+                json.dump(conf_res, f, indent=2)
+                
+            print("\n### Agent Ablation Results ###")
+            print("| Variant | MAPE | PICP | PINAW | CWC | Winkler |")
+            print("|---|---|---|---|---|---|")
+            for r in agent_res["results"]:
+                print(f"| {r['Variant']} | {r['MAPE']:.2f} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['CWC']:.3f} | {r['Winkler']:.2f} |")
+                
+            print("\n### Conformal Mode Ablation Results ###")
+            print("| Mode | PICP | PINAW | CWC | Winkler |")
+            print("|---|---|---|---|---|")
+            for r in conf_res["results"]:
+                print(f"| {r['Mode']} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['CWC']:.3f} | {r['Winkler']:.2f} |")
+                
+            print(f"\nSaved JSON results to {ablation_dir}/")
+            return 0
+            
+        if args.multiregion:
+            from scripts.run_multiregion import run_multiregion
+            run_multiregion()
+            return 0
+
+        from cuad.eval.runner import run_benchmark, run_evaluation
+
+        if args.benchmark:
+            path = run_benchmark()
+            print(f"Wrote {path}")
+        else:
+            print(run_evaluation())
+        return 0
+
+    if args.cmd == "cv-eval":
+        from cuad.config.settings import get_settings
+        from cuad.eval.time_series_cv import run_cv_eval_all, run_cv_evaluation
+
+        s = get_settings()
+        agents = [args.agent] if args.agent else None
+        if args.agent:
+            cv = run_cv_evaluation(
+                args.agent,
+                n_folds=args.folds or (3 if args.fast else None),
+                step=args.step or (48 if args.fast else None),
+                min_train_rows=500 if args.fast else None,
+                val_rows=100 if args.fast else None,
+            )
+            print(cv.model_dump_json(indent=2))
+        else:
+            payload = run_cv_eval_all(agents=agents, fast=args.fast)
+            print(f"Wrote {s.results_dir / 'cv_eval.json'}")
+            for row in payload["agents"]:
+                agg = row["aggregate"]
+                print(f"  {row['agent']}: MAPE={agg.get('MAPE_mean', 0):.2f} ± {agg.get('MAPE_std', 0):.2f}")
+        return 0
+
+    if args.cmd == "cv-tune":
+        from cuad.agents.tuning import run_cv_tune
+
+        agents = [args.agent] if args.agent else None
+        result = run_cv_tune(agents=agents, metric=args.metric, fast=args.fast)
+        print(f"Wrote {result['tune_path']}")
+        print(f"Wrote {result['best_params_path']}")
+        for row in result["agents"]:
+            print(f"  {row['agent']}: best={row['best_hyperparams']} score={row['best_score']:.4f}")
+        return 0
+
+    if args.cmd == "serve":
+        import uvicorn
+        from cuad.config.settings import get_settings
+
+        s = get_settings()
+        if args.mcp:
+            print("MCP: run `cuad mcp` in a separate process (stdio transport)")
+        uvicorn.run("cuad.api.app:app", host="0.0.0.0", port=s.api_port, reload=False)
+        return 0
+
+    if args.cmd == "mcp":
+        from cuad.mcp.server import main as mcp_main
+
+        mcp_main()
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
