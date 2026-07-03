@@ -69,3 +69,37 @@ class Interval(BaseModel):
 class Attribution(BaseModel):
     per_agent_deviation: dict[str, list[float]]
     dominant_agent_per_hour: list[str]
+
+
+class CVFold(BaseModel):
+    fold_id: int
+    train_start: int
+    train_end: int
+    val_start: int
+    val_end: int
+
+
+class CVFoldMetrics(BaseModel):
+    fold_id: int
+    n_samples: int
+    MAPE: float
+    RMSE: float
+    MAE: float
+
+
+class CVResult(BaseModel):
+    agent: str
+    n_folds: int
+    horizon: int
+    step: int
+    hyperparams: dict[str, Any] = Field(default_factory=dict)
+    folds: list[CVFoldMetrics]
+    aggregate: dict[str, float]
+
+
+class TuningResult(BaseModel):
+    agent: str
+    metric: str
+    best_hyperparams: dict[str, Any]
+    best_score: float
+    candidates: list[dict[str, Any]] = Field(default_factory=list)

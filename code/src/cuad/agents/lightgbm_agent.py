@@ -22,7 +22,15 @@ class LightGBMAgent(BaseAgent):
         import lightgbm as lgb
 
         self.cols = [c for c in FEATURE_COLS if c in X.columns]
-        base = dict(n_estimators=200, learning_rate=0.05, num_leaves=31, verbose=-1)
+        hp = cfg.hyperparams
+        base = dict(
+            n_estimators=int(hp.get("n_estimators", 200)),
+            learning_rate=float(hp.get("learning_rate", 0.05)),
+            num_leaves=int(hp.get("num_leaves", 31)),
+            verbose=-1,
+            n_jobs=1,
+            random_state=int(hp.get("random_state", 42)),
+        )
         self.model = lgb.LGBMRegressor(**base)
         self.model.fit(X[self.cols], y)
         self.q_low = lgb.LGBMRegressor(objective="quantile", alpha=0.1, **base)
@@ -32,16 +40,29 @@ class LightGBMAgent(BaseAgent):
         self.history = y.copy()
         return self
 
+    def _predict_row(self, row_df: pd.DataFrame) -> float:
+        cols = [c for c in self.cols if c in row_df.columns]
+        return float(self.model.predict(row_df[cols])[0])
+
+    def _predict_row_low(self, row_df: pd.DataFrame) -> float:
+        cols = [c for c in self.cols if c in row_df.columns]
+        return float(self.q_low.predict(row_df[cols])[0])
+
+    def _predict_row_high(self, row_df: pd.DataFrame) -> float:
+        cols = [c for c in self.cols if c in row_df.columns]
+        return float(self.q_high.predict(row_df[cols])[0])
+
     def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
         t0 = time.perf_counter()
-        row = X.iloc[[-1]]
-        y1 = float(self.model.predict(row[self.cols])[0])
-        hist = self.history if self.history is not None else pd.Series([y1])
-        y_hat = self._multi_step(y1, hist, horizon)
-        q10_base = float(self.q_low.predict(row[self.cols])[0])
-        q90_base = float(self.q_high.predict(row[self.cols])[0])
-        q10 = self._multi_step(q10_base, hist, horizon)
-        q90 = self._multi_step(q90_base, hist, horizon)
+        y_hat = self._recursive_multi_step(
+            X, horizon, self._predict_row, history=self.history
+        )
+        q10 = self._recursive_multi_step(
+            X, horizon, self._predict_row_low, history=self.history
+        )
+        q90 = self._recursive_multi_step(
+            X, horizon, self._predict_row_high, history=self.history
+        )
         return AgentOutput(
             agent=self.name,
             y_hat=y_hat,

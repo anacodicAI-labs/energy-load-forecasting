@@ -16,25 +16,30 @@ class RidgeAgent(BaseAgent):
     def __init__(self) -> None:
         self.scaler = StandardScaler()
         self.model: Ridge | None = None
+        self.cols: list[str] = []
         self.history: pd.Series | None = None
 
     def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> RidgeAgent:
-        cols = [c for c in FEATURE_COLS if c in X.columns]
-        self.scaler.fit(X[cols])
-        self.model = Ridge(alpha=1.0)
-        self.model.fit(self.scaler.transform(X[cols]), y)
+        self.cols = [c for c in FEATURE_COLS if c in X.columns]
+        self.scaler.fit(X[self.cols])
+        alpha = float(cfg.hyperparams.get("alpha", 1.0))
+        self.model = Ridge(alpha=alpha)
+        self.model.fit(self.scaler.transform(X[self.cols]), y)
         self.history = y.copy()
         return self
 
+    def _predict_row(self, row_df: pd.DataFrame) -> float:
+        cols = [c for c in self.cols if c in row_df.columns]
+        return float(self.model.predict(self.scaler.transform(row_df[cols]))[0])
+
     def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
         t0 = time.perf_counter()
-        cols = [c for c in FEATURE_COLS if c in X.columns]
-        row = X.iloc[[-1]]
-        y1 = float(self.model.predict(self.scaler.transform(row[cols]))[0])
-        hist = self.history if self.history is not None else pd.Series([y1])
+        y_hat = self._recursive_multi_step(
+            X, horizon, self._predict_row, history=self.history
+        )
         return AgentOutput(
             agent=self.name,
-            y_hat=self._multi_step(y1, hist, horizon),
+            y_hat=y_hat,
             latency_ms=self._latency_ms(t0),
             cost_usd=None,
         )

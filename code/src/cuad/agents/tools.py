@@ -3,12 +3,29 @@ from __future__ import annotations
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+import numpy as np
 import pandas as pd
 
 from cuad.config.settings import get_settings
 from cuad.agents.base import AgentConfig, FEATURE_COLS
-from cuad.agents.registry import AGENT_CLASSES, build_panel
+from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
 from cuad.data.schemas import AgentOutput
+
+
+def set_global_seeds(seed: int) -> None:
+    """Set random seeds for numpy, random, torch, and lightgbm for reproducibility."""
+    import random as _random
+    _random.seed(seed)
+    np.random.seed(seed)
+    try:
+        import torch
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+    except ImportError:
+        pass
 
 
 def _fit_predict_one(
@@ -18,10 +35,15 @@ def _fit_predict_one(
     horizon: int,
 ) -> AgentOutput:
     s = get_settings()
-    cls = AGENT_CLASSES[agent_name]
-    agent = cls() if agent_name != "lstm" else cls(lookback=s.lstm_lookback)
+    # Seed before every fit so results are deterministic regardless of call order
+    set_global_seeds(s.seed)
+    hp = get_agent_hyperparams(agent_name, s)
+    # Propagate seed into agent hyperparams where applicable (sklearn, lgb, xgb)
+    if "random_state" not in hp:
+        hp = {**hp, "random_state": s.seed}
+    agent = create_agent(agent_name, hyperparams=hp, settings=s)
     t0 = time.perf_counter()
-    cfg = AgentConfig(horizon=horizon)
+    cfg = AgentConfig(horizon=horizon, hyperparams=hp)
     cols = [c for c in FEATURE_COLS if c in features.columns]
     try:
         agent.fit(train_df[cols + ["load_mw"]].dropna(), train_df["load_mw"].dropna(), cfg)
@@ -54,9 +76,14 @@ def run_panel(
     train_df: pd.DataFrame,
     *,
     parallel: bool = False,
+    agent_names: list[str] | None = None,
 ) -> list[AgentOutput]:
-    panel = build_panel()
-    names = [a.name for a in panel]
+    if agent_names is not None:
+        names = agent_names
+    else:
+        panel = build_panel()
+        names = [a.name for a in panel]
+
     if parallel and len(names) > 1:
         outputs: list[AgentOutput | None] = [None] * len(names)
         with ThreadPoolExecutor(max_workers=len(names)) as pool:
