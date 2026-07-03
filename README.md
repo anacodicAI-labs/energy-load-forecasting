@@ -30,3 +30,23 @@ cp ../.env.example .env
 python main.py build-data
 python main.py run --region ISO-NE --horizon 24
 ```
+
+## Roadmap / Planned Codebase Improvements
+
+- **Independent Baselines:** Add Prophet, ETS, and neural baselines (e.g., N-BEATS) for genuine external comparisons instead of panel subsets.
+
+- **Leakage Audit:** Strengthen the leakage audit to verify lack of correlation (`corr(load_lag_1, load_mw.shift(1)) ≈ 1.0`), row match checks, and cross-check rolling computations.
+
+- **Foundation TS Stub Guard:** Ensure the `foundation_ts` agent raises an error or is marked with a `stub=True` flag when Chronos isn't installed during benchmarks, rather than contributing a silently hardcoded curve.
+
+- **Multi-Region Output Isolation:** Use per-region subdirectories (`data/processed/{region}/`) to prevent overwriting `features.parquet` across runs.
+
+- **`runner.py` Pipeline Mode:** Remove or update the `cuad_panelcast` branch that still uses `head()` for single-window evaluation.
+
+- **Test Suite:** Expand unit and integration tests (rolling eval, conformal calibration, recursive prediction).
+
+- **Evaluation Metrics:** Bootstrap Confidence Intervals (CIs) on metrics like MAPE and PICP.
+
+- **Performance Profiling:** Add a computation time table comparing wall-clock execution across agents and horizons.
+
+- **Sensitivity Analysis:** Analyze the effects of `alpha`, panel size, calibration set size, and evaluation roll step.
