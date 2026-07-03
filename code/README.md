@@ -63,13 +63,16 @@ Each run writes a fully auditable bundle to `runs/<run_id>/` containing `r1_feat
 git clone https://github.com/anacodicAI-labs/cuad-stlf.git
 cd cuad-stlf
 
+# Navigate to the code directory
+cd code
+
 python3 -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
 pip install -e ".[dev]"          # core + dev deps
 # pip install -e ".[dev,dl,foundation]"  # + LSTM + Chronos
 
-cp .env.example .env             # add API credentials if available
+cp ../.env.example .env          # add API credentials if available
 ```
 
 ---
@@ -100,11 +103,15 @@ python main.py serve
 
 ```
 cuad-stlf/
-├── main.py                        CLI entry point
-├── pyproject.toml                 package metadata & dependencies
+├── README.md                      Project-level documentation
 ├── .env.example                   environment variable reference
 │
-├── src/cuad/
+├── code/
+│   ├── main.py                    CLI entry point
+│   ├── pyproject.toml             package metadata & dependencies
+│   ├── README.md                  Detailed code documentation (this file)
+│   │
+│   ├── src/cuad/
 │   ├── cli.py                     argparse CLI dispatcher
 │   ├── config/
 │   │   └── settings.py            pydantic-settings config (env → typed)
