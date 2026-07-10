@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -9,11 +8,6 @@ import requests
 
 from cuad.data.cache import load_cached_csv, save_cached_csv
 from cuad.data.sources.synthetic import generate_synthetic_load
-
-# Optional: reuse grid-shift fetch logic via path
-_GRID_SHIFT = Path(__file__).resolve().parents[5] / "grid-shift"
-if _GRID_SHIFT.is_dir() and str(_GRID_SHIFT) not in sys.path:
-    sys.path.insert(0, str(_GRID_SHIFT))
 
 
 def _normalize_load_df(df: pd.DataFrame) -> pd.DataFrame:
