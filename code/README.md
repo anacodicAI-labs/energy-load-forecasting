@@ -322,6 +322,7 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |
 | `PANELCAST_UNCERTAINTY_ALPHA` | `0.1` | Miscoverage rate (0.1 → 90% PI) |
 | `PANELCAST_UNCERTAINTY_MODE` | `split` | `split` / `constant` / `aci` |
+| `PANELCAST_UNCERTAINTY_FAST_CALIBRATION` | `true` | Skip heavy models in cal loop |
 | `PANELCAST_UNCERTAINTY_ACI_GAMMA` | `0.005` | ACI step size |
 | `PANELCAST_CV_N_FOLDS` | `5` | Walk-forward CV folds |
 | `PANELCAST_CV_TUNE_METRIC` | `MAPE` | Tuning objective: `MAPE` / `RMSE` / `MAE` |
