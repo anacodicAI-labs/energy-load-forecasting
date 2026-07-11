@@ -36,6 +36,10 @@ class _TorchLSTM:
             self.model = None
             return
 
+        self.mu = float(y.mean())
+        self.sigma = float(y.std()) + 1e-8
+        y_scaled = (y - self.mu) / self.sigma
+
         class Net(nn.Module):
             def __init__(self, hidden: int) -> None:
                 super().__init__()
@@ -50,9 +54,9 @@ class _TorchLSTM:
         opt = torch.optim.Adam(self.model.parameters(), lr=1e-3)
         loss_fn = nn.MSELoss()
         xs, ys = [], []
-        for i in range(self.lookback, len(y)):
-            xs.append(y[i - self.lookback : i])
-            ys.append(y[i])
+        for i in range(self.lookback, len(y_scaled)):
+            xs.append(y_scaled[i - self.lookback : i])
+            ys.append(y_scaled[i])
         x_t = torch.tensor(np.array(xs)[:, :, None], dtype=torch.float32)
         y_t = torch.tensor(np.array(ys), dtype=torch.float32)
         self.model.train()
@@ -63,7 +67,7 @@ class _TorchLSTM:
             loss.backward()
             opt.step()
         self.model.eval()
-        self._last_window = y[-self.lookback :]
+        self._last_window = y_scaled[-self.lookback :]
 
     def predict(self, horizon: int) -> list[float]:
         if self.model is None:
@@ -77,7 +81,7 @@ class _TorchLSTM:
                 nxt = float(self.model(x).item())
             preds.append(nxt)
             window = np.append(window, nxt)
-        return preds
+        return [float(p * self.sigma + self.mu) for p in preds]
 
 
 class LSTMAgent(BaseAgent):
