@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     spread_floor: float = Field(default=1e-3, validation_alias="PANELCAST_UNCERTAINTY_SPREAD_FLOOR")
     two_sided_conformal: bool = Field(default=False, validation_alias="PANELCAST_UNCERTAINTY_TWO_SIDED")
     calibration_max_steps: int = Field(default=50, validation_alias="PANELCAST_UNCERTAINTY_CAL_MAX_STEPS")
+    fast_calibration: bool = Field(default=True, validation_alias="PANELCAST_UNCERTAINTY_FAST_CALIBRATION")
 
     gate_enabled: bool = Field(default=False, validation_alias="PANELCAST_ORCH_GATE_ENABLED")
     parallel_agents: bool = Field(default=True, validation_alias="PANELCAST_ORCH_PARALLEL_AGENTS")
