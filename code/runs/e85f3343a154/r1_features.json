@@ -1,0 +1,5 @@
+{
+  "features_ref": "/Users/kavachshah/Downloads/degrees/PROJ__NLP/energy-load-forecasting/code/data/processed/features.parquet",
+  "splits_ref": "/Users/kavachshah/Downloads/degrees/PROJ__NLP/energy-load-forecasting/code/data/processed/splits.json",
+  "config_hash": "sha256:c7797f0fda65fac8"
+}

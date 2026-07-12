@@ -30,12 +30,23 @@ def r4_calibrate(state: ForecastState) -> ForecastState:
     point = state["point"]
     disp = state["disagreement"]
 
+    # If fast_calibration is enabled, use only fast agents for the calibration loop 
+    # to avoid retraining expensive models (LSTM, foundation_ts) up to calibration_max_steps times.
+    # Ridge + LightGBM are sufficient for accurate conformal quantile estimation.
+    if s.fast_calibration:
+        _CAL_AGENTS = [
+            n for n in s.panel_names()
+            if n not in {"lstm", "foundation_ts"}
+        ] or ["ridge", "lightgbm"]
+    else:
+        _CAL_AGENTS = s.panel_names()
+
     cal_points: list[float] = []
     cal_spreads: list[float] = []
     cal_y: list[float] = []
     for i in range(min(len(cal_df) - horizon, s.calibration_max_steps)):
         window = cal_df.iloc[: i + 168]
-        outs = run_panel(window, 1, train_df, parallel=False)
+        outs = run_panel(window, 1, train_df, parallel=False, agent_names=_CAL_AGENTS)
         cal_points.append(combine(outs, method=s.combine_method)[0])
         cal_spreads.append(spread(outs, metric=s.spread_metric)[0])
         cal_y.append(float(cal_df.iloc[i + 1]["load_mw"]))
