@@ -117,7 +117,7 @@ def build_dataset(
     end: date | None = None,
 ) -> tuple[pd.DataFrame, dict]:
     s = settings or get_settings()
-    s.processed_dir.mkdir(parents=True, exist_ok=True)
+    s.region_processed_dir.mkdir(parents=True, exist_ok=True)
     s.raw_dir.mkdir(parents=True, exist_ok=True)
 
     if start is None or end is None:
