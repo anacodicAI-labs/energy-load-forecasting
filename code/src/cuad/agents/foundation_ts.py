@@ -17,7 +17,7 @@ class FoundationTSAgent(BaseAgent):
     def __init__(self) -> None:
         self.history: pd.Series | None = None
         self._pipeline = None
-        self._provider = "stub"
+        self._provider = "stub_chronos"
 
     def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> FoundationTSAgent:
         self.history = y.copy()
@@ -59,9 +59,9 @@ class FoundationTSAgent(BaseAgent):
                     meta={"provider": self._provider},
                 )
             except Exception as exc:
-                meta = {"provider": self._provider, "error": str(exc)}
+                meta = {"provider": self._provider, "error": str(exc), "stub": True}
         else:
-            meta = {"provider": self._provider}
+            meta = {"provider": self._provider, "stub": True}
 
         y1 = float(hist.iloc[-1])
         hour_factor = 1.0 + 0.01 * (float(X.iloc[-1]["hour"]) if "hour" in X.columns else 0)
