@@ -89,6 +89,15 @@ def rolling_origin_eval(
         ctx_start = max(0, ctx_end - 168)
         ctx = test_df.iloc[ctx_start:ctx_end]
         y_true_slice = test_df["load_mw"].iloc[o: o + horizon].tolist()
+        history = pd.concat(
+            [
+                train_df,
+                cal_df,
+                test_df.iloc[:o],
+            ],
+            ignore_index=True,
+        )
+
         if len(y_true_slice) < horizon:
             continue  # skip incomplete final window
 
@@ -97,9 +106,23 @@ def rolling_origin_eval(
             all_y_true.extend(y_true_slice)
             all_point.extend(y_hat)
 
-        elif method in ("sarima", "quantile", "lightgbm_only"):
-            agent_name = "sarima" if method == "sarima" else (
+        elif method == "ets":
+            y_hat = ets_forecast(history, horizon)
+
+            all_y_true.extend(y_true_slice)
+            all_point.extend(y_hat)
+
+        elif method == "prophet":
+            y_hat = prophet_forecast(history, horizon)
+
+            all_y_true.extend(y_true_slice)
+            all_point.extend(y_hat)
+
+        elif method in ("sarima", "ets", "prophet", "quantile", "lightgbm_only"):
+            agent_name = "sarima" if method == "sarima" else ("ets" if method == "ets" else( "prophet" if method == "prophet" else(
                 "quantile" if method == "quantile" else "lightgbm"
+                    )
+                )
             )
             out = forecast(agent_name, ctx, horizon, train_df=train_df)
             all_y_true.extend(y_true_slice)
@@ -167,6 +190,60 @@ def seasonal_naive(features: pd.DataFrame, horizon: int) -> list[float]:
         last = float(y.iloc[-1])
         return [last] * horizon
     return [float(y.iloc[-168 + (h % 168)]) for h in range(horizon)]
+
+def ets_forecast(
+    history: pd.DataFrame,
+    horizon: int,
+) -> list[float]:
+    from statsmodels.tsa.holtwinters import ExponentialSmoothing
+
+    y = history["load_mw"].dropna().astype(float)
+
+    model = ExponentialSmoothing(
+        y,
+        trend="add",
+        seasonal="add",
+        seasonal_periods=24,
+        initialization_method="estimated",
+    )
+
+    fitted = model.fit(optimized=True)
+    prediction = fitted.forecast(horizon)
+
+    return prediction.astype(float).tolist()
+
+
+def prophet_forecast(
+    history: pd.DataFrame,
+    horizon: int,
+) -> list[float]:
+    from prophet import Prophet
+
+    prophet_df = (
+        history[["timestamp", "load_mw"]]
+        .dropna()
+        .rename(columns={
+            "timestamp": "ds",
+            "load_mw": "y",
+        })
+    )
+
+    model = Prophet(
+        daily_seasonality=True,
+        weekly_seasonality=True,
+        yearly_seasonality=False,
+    )
+    model.fit(prophet_df)
+
+    future = model.make_future_dataframe(
+        periods=horizon,
+        freq="h",
+        include_history=False,
+    )
+
+    prediction = model.predict(future)
+
+    return prediction["yhat"].astype(float).tolist()
 
 
 def constant_width_conformal(
