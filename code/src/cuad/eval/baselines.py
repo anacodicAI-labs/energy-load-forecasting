@@ -84,6 +84,19 @@ def rolling_origin_eval(
     if not origins:
         origins = [0]
 
+    if method == "nbeats":
+        hyperparams = get_agent_hyperparams("nbeats", s)
+        nbeats_agent = create_agent(
+            "nbeats",
+            hyperparams=hyperparams,
+            settings=s,
+        )
+        nbeats_agent.fit(
+            train_df,
+            train_df["load_mw"],
+            AgentConfig(horizon=horizon, hyperparams=hyperparams),
+        )
+
     for o in origins:
         ctx_end = o + 1  # exclusive
         ctx_start = max(0, ctx_end - 168)
@@ -118,12 +131,15 @@ def rolling_origin_eval(
             all_y_true.extend(y_true_slice)
             all_point.extend(y_hat)
 
-        elif method in ("sarima", "ets", "prophet", "quantile", "lightgbm_only"):
-            agent_name = "sarima" if method == "sarima" else ("ets" if method == "ets" else( "prophet" if method == "prophet" else(
-                "quantile" if method == "quantile" else "lightgbm"
-                    )
-                )
-            )
+        elif method == "nbeats":
+            y_hat = nbeats_agent.predict(history, horizon).y_hat
+            all_y_true.extend(y_true_slice)
+            all_point.extend(y_hat)
+
+        elif method in ("sarima", "quantile", "lightgbm_only"):
+            agent_name = "sarima" if method == "sarima" else(
+                "quantile" if method == "quantile" else "lightgbm")
+            
             out = forecast(agent_name, ctx, horizon, train_df=train_df)
             all_y_true.extend(y_true_slice)
             all_point.extend(out.y_hat)
@@ -227,6 +243,8 @@ def prophet_forecast(
             "load_mw": "y",
         })
     )
+    prophet_df["ds"] = (
+    pd.to_datetime(prophet_df["ds"], utc=True).dt.tz_localize(None))
 
     model = Prophet(
         daily_seasonality=True,

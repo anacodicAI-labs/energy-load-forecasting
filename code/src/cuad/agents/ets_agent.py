@@ -28,11 +28,11 @@ class ETSAgent(BaseAgent):
             return self
 
         try:
-            # baseline remains lightweight.
-            # Can change self.history.iloc[] to 2000 if necessary
+            # baseline
+            # Can change self.history.iloc[] to lower or higher
             y_train = (
-                self.history.iloc[-500:]
-                if len(self.history) > 500
+                self.history.iloc[-2000:]
+                if len(self.history) > 2000
                 else self.history
             )
 
