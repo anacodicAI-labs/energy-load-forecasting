@@ -27,7 +27,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dl = ["torch>=2.0"]
+dl = [
+  "torch>=2.0",
+  "neuralforecast>=3.1.9, <3.2",
+]
 foundation = ["chronos-forecasting>=1.4.0"]
 mcp = ["mcp>=1.0.0"]
 dev = ["pytest>=8.0", "httpx>=0.27", "torch>=2.0"]
