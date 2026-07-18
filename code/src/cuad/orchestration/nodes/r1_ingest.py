@@ -14,7 +14,8 @@ from cuad.orchestration.state import ForecastState
 
 def r1_ingest(state: ForecastState) -> ForecastState:
     t0 = time.perf_counter()
-    s = get_settings()
+    region = state.get("region", get_settings().data_region)
+    s = get_settings().model_copy(update={"data_region": region})
     from cuad.data.feature_builder import build_dataset
 
     if not s.features_path.is_file():

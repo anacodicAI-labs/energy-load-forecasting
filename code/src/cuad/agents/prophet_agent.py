@@ -48,6 +48,10 @@ class ProphetAgent(BaseAgent):
                 "ds": timestamps.to_numpy(),
                 "y": self.history.to_numpy(),
             }).dropna()
+            train_df["ds"] = (
+            pd.to_datetime(train_df["ds"], utc=True)
+            .dt.tz_localize(None) 
+            )
 
             if len(train_df) > 2000:
                 train_df = train_df.iloc[-2000:]

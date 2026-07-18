@@ -11,7 +11,7 @@ from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, cwc, energy_s
 from cuad.eval.results import write_results
 from cuad.orchestration.pipeline_runner import run_pipeline
 
-BASELINES = ("seasonal_naive", "sarima", "quantile", "lightgbm_only", "constant_width", "cuad")
+BASELINES = ("seasonal_naive", "sarima", "quantile", "lightgbm_only", "ets", "prophet", "nbeats", "constant_width", "cuad")
 
 
 def evaluate(method: str, horizon: int = 24, dataset: str = "iso_ne") -> dict:

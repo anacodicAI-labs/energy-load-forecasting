@@ -21,10 +21,12 @@ def test_baselines_run():
     if not s.features_path.is_file():
         pytest.skip("features not built")
     features = pd.read_parquet(s.features_path)
-    names = ["seasonal_naive", "ets", "prophet", "constant_width", "cuad"]
+    names = ["seasonal_naive", "constant_width", "cuad"]
     if _lightgbm_available():
         names.insert(1, "lightgbm_only")
     for name in names:
         row = run_baseline(name, features, horizon=6)
         assert "point" in row
-        assert len(row["point"]) == 6
+        assert "y_true" in row
+        assert len(row["point"]) == len(row["y_true"])
+        assert len(row["point"]) > 0

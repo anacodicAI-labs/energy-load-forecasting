@@ -81,7 +81,7 @@ def run_pipeline(
     gate_decision: str | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> ForecastState:
-    s = get_settings()
+    s = get_settings().model_copy(update={"data_region": region})
     run_id = run_id or uuid.uuid4().hex[:12]
 
     if dry_run:
