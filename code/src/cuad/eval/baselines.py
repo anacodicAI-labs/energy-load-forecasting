@@ -55,7 +55,7 @@ def rolling_origin_eval(
     """Evaluate *method* with rolling forecast origins across the full test set.
 
     For each origin ``o`` in ``range(0, len(test_df) - horizon, step)``:
-      1. Build a context window ending at origin (using the last 168 rows).
+      1. Build a context window ending immediately before the origin.
       2. Generate a ``horizon``-step forecast.
       3. Collect the corresponding ground-truth values.
 
@@ -98,10 +98,6 @@ def rolling_origin_eval(
         )
 
     for o in origins:
-        ctx_end = o + 1  # exclusive
-        ctx_start = max(0, ctx_end - 168)
-        ctx = test_df.iloc[ctx_start:ctx_end]
-        y_true_slice = test_df["load_mw"].iloc[o: o + horizon].tolist()
         history = pd.concat(
             [
                 train_df,
@@ -110,6 +106,8 @@ def rolling_origin_eval(
             ],
             ignore_index=True,
         )
+        ctx = history.tail(168)
+        y_true_slice = test_df["load_mw"].iloc[o: o + horizon].tolist()
 
         if len(y_true_slice) < horizon:
             continue  # skip incomplete final window
@@ -296,6 +294,7 @@ def _calibrate_panel(
     fitted_panel: list,
     cal_df: pd.DataFrame,
     train_df: pd.DataFrame,
+    horizon: int,
 ) -> tuple[list[float], list[float], list[float]]:
     """Run fitted agents over the calibration split (predict-only, no re-training).
 
@@ -310,23 +309,23 @@ def _calibrate_panel(
 
     # Use every eval_roll_step-th hour in the calibration set as an origin
     step = max(1, s.eval_roll_step)
-    for i in range(0, len(cal_df) - 1, step):
-        ctx_start = max(0, i - 167)
-        ctx = cal_df.iloc[ctx_start: i + 1]
+    for o in range(0, len(cal_df) - horizon + 1, step):
+        history = pd.concat([train_df, cal_df.iloc[:o]], ignore_index=True)
+        ctx = history.tail(168)
         if len(ctx) < 1:
             continue
         panel_outs = []
         for agent in fitted_panel:
             try:
-                out = agent.predict(ctx[cols].dropna(), 1)
+                out = agent.predict(ctx[cols].dropna(), horizon)
                 panel_outs.append(out)
             except Exception:
                 continue
         if len(panel_outs) < 2:
             continue
-        cal_p.append(combine(panel_outs, method=s.combine_method)[0])
-        cal_s.append(spread(panel_outs, metric=s.spread_metric)[0])
-        cal_y.append(float(cal_df.iloc[i + 1]["load_mw"]))
+        cal_p.extend(combine(panel_outs, method=s.combine_method))
+        cal_s.extend(spread(panel_outs, metric=s.spread_metric))
+        cal_y.extend(cal_df["load_mw"].iloc[o: o + horizon].astype(float).tolist())
 
     return cal_p, cal_s, cal_y
 
@@ -340,7 +339,7 @@ def cuad_interval(
     """Full CUAD pipeline with correct train-once / calibrate-once design.
 
     1. Train panel on train_df (once).
-    2. Predict across cal_df with rolling 1-step windows (no re-training).
+    2. Predict across cal_df with rolling horizon-matched windows (no re-training).
     3. Fit split-conformal q_hat from calibration residuals.
     4. Run rolling-origin evaluation on test_df using frozen panel + q_hat.
     """
@@ -350,7 +349,7 @@ def cuad_interval(
     fitted_panel = _train_panel_once(train_df, horizon)
 
     # Step 2+3: calibrate
-    cal_p, cal_s, cal_y = _calibrate_panel(fitted_panel, cal_df, train_df)
+    cal_p, cal_s, cal_y = _calibrate_panel(fitted_panel, cal_df, train_df, horizon)
     q_hat = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha)
 
     # Step 4: rolling test evaluation
