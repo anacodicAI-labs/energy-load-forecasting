@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from cuad.eval.metrics import bootstrap_ci, mape, picp
 from cuad.eval.metrics import coverage, pinball, point_metrics, sharpness
 
 
@@ -24,3 +25,34 @@ def test_pinball():
 
 def test_sharpness():
     assert sharpness([0.0], [10.0]) == 10.0
+
+
+def test_bootstrap_mape_ci_for_perfect_predictions():
+    y_true = [100.0, 110.0, 120.0, 130.0]
+    lower, upper = bootstrap_ci(
+        mape,
+        [y_true, y_true],
+        horizon=2,
+        n_bootstrap=100,
+        seed=42,
+    )
+
+    assert lower == 0.0
+    assert upper == 0.0
+
+
+def test_bootstrap_picp_ci_for_complete_coverage():
+    y_true = [100.0, 110.0, 120.0, 130.0]
+    lo = [90.0, 100.0, 110.0, 120.0]
+    hi = [110.0, 120.0, 130.0, 140.0]
+
+    lower, upper = bootstrap_ci(
+        picp,
+        [y_true, lo, hi],
+        horizon=2,
+        n_bootstrap=100,
+        seed=42,
+    )
+
+    assert lower == 1.0
+    assert upper == 1.0

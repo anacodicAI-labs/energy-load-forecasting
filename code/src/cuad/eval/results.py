@@ -7,8 +7,8 @@ from cuad.config.settings import get_settings
 
 def render_markdown_table(rows: list[dict]) -> str:
     if not rows:
-        return "| Method | Horizon | MAPE | RMSE | PICP | PINAW | CWC | Winkler | Energy Score | DM p-val |\n|---|---|---|---|---|---|---|---|---|---|\n"
-    cols = ["method", "horizon", "MAPE", "RMSE", "PICP", "PINAW", "CWC", "Winkler", "Energy_Score", "DM_p_value"]
+        return "| Method | Horizon | MAPE | MAPE_CI_lower | MAPE_CI_upper | RMSE | PICP | PICP_CI_lower | PICP_CI_upper | PINAW | CWC | Winkler | Energy Score | DM p-val |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+    cols = ["method", "horizon", "MAPE", "MAPE_CI_lower", "MAPE_CI_upper", "RMSE", "PICP", "PICP_CI_lower", "PICP_CI_upper", "PINAW", "CWC", "Winkler", "Energy_Score", "DM_p_value"]
     header = "| " + " | ".join(c.replace("_", " ") for c in cols) + " |"
     sep = "|" + "|".join(["---"] * len(cols)) + "|"
     lines = [header, sep]
@@ -55,14 +55,20 @@ def render_latex_table(rows: list[dict]) -> str:
         
         es_val = r.get("Energy_Score")
         es_str = f"{es_val:.2f}" if es_val is not None else "-"
+
+        picp_lower_val = r.get("PICP_CI_lower")
+        picp_lower_str = (f"{picp_lower_val:.3f}" if picp_lower_val is not None else "-")
+
+        picp_upper_val = r.get("PICP_CI_upper")
+        picp_upper_str = (f"{picp_upper_val:.3f}" if picp_upper_val is not None else "-")
         
         body.append(
-            f"{r.get('method', '')} & {r.get('horizon', 24)} & {r.get('MAPE', 0.0):.2f} & {r.get('RMSE', 0.0):.2f} & "
-            f"{picp_str} & {pinaw_str} & {cwc_str} & {winkler_str} & {es_str} & {dm_str} \\\\"
+            f"{r.get('method', '')} & {r.get('horizon', 24)} & {r.get('MAPE', 0.0):.2f} & {r.get('MAPE_CI_lower', 0.0):.2f} & {r.get('MAPE_CI_upper', 0.0):.2f} & {r.get('RMSE', 0.0):.2f} & "
+            f"{picp_str} & {picp_lower_str} & {picp_upper_str} & {pinaw_str} & {cwc_str} & {winkler_str} & {es_str} & {dm_str} \\\\"
         )
     return (
-        "\\begin{tabular}{llrrrrrrrr}\n\\toprule\n"
-        "Method & Horizon & MAPE & RMSE & PICP & PINAW & CWC & Winkler & Energy Score & DM p-val \\\\\n\\midrule\n"
+        "\\begin{tabular}{llrrrrrrrrrrrr}\n\\toprule\n"
+        "Method & Horizon & MAPE & MAPE CI lower & MAPE CI upper & RMSE & PICP & PICP CI lower & PICP CI upper & PINAW & CWC & Winkler & Energy Score & DM p-val \\\\\n\\midrule\n"
         + "\n".join(body)
         + "\n\\bottomrule\n\\end{tabular}\n"
     )

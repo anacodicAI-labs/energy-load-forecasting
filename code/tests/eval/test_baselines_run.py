@@ -30,3 +30,110 @@ def test_baselines_run():
         assert "y_true" in row
         assert len(row["point"]) == len(row["y_true"])
         assert len(row["point"]) > 0
+
+
+def test_rolling_origin_context_ends_before_truth():
+    import pandas as pd
+
+    from cuad.eval.baselines import rolling_origin_eval
+
+    train_df = pd.DataFrame({"load_mw": [10.0, 10.0]})
+    cal_df = pd.DataFrame({"load_mw": [20.0, 20.0]})
+    test_df = pd.DataFrame({"load_mw": [999.0, 1_000.0]})
+    features = pd.concat([train_df, cal_df, test_df], ignore_index=True)
+
+    result = rolling_origin_eval(
+        "seasonal_naive",
+        features,
+        1,
+        train_df=train_df,
+        cal_df=cal_df,
+        test_df=test_df,
+        step=1,
+    )
+
+    assert result["y_true"][0] == 999.0
+    assert result["point"][0] == 20.0
+
+
+def test_calibration_uses_requested_horizon():
+    import pandas as pd
+
+    from cuad.data.schemas import AgentOutput
+    from cuad.eval.baselines import _calibrate_panel
+
+    class RecordingAgent:
+        def __init__(self, name: str, prediction: float) -> None:
+            self.name = name
+            self.prediction = prediction
+            self.horizons: list[int] = []
+
+        def predict(self, features: pd.DataFrame, horizon: int) -> AgentOutput:
+            self.horizons.append(horizon)
+            return AgentOutput(
+                agent=self.name,
+                y_hat=[self.prediction] * horizon,
+                latency_ms=0.0,
+            )
+
+    agents = [RecordingAgent("a", 10.0), RecordingAgent("b", 20.0)]
+    train_df = pd.DataFrame({"load_mw": [5.0, 5.0]})
+    cal_df = pd.DataFrame({"load_mw": [30.0, 40.0]})
+
+    cal_point, cal_spread, cal_y = _calibrate_panel(
+        agents,
+        cal_df,
+        train_df,
+        horizon=2,
+    )
+
+    assert agents[0].horizons == [2]
+    assert agents[1].horizons == [2]
+    assert len(cal_point) == len(cal_spread) == len(cal_y) == 2
+    assert cal_y == [30.0, 40.0]
+
+
+def test_run_evaluation_reuses_predictions_for_dm(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from cuad.eval import runner
+
+    features_path = tmp_path / "features.parquet"
+    features_path.touch()
+    settings = SimpleNamespace(
+        features_path=features_path,
+        project_root=tmp_path,
+        data_region="ISO-NE",
+        alpha=0.1,
+        seed=42,
+    )
+    calls: dict[tuple[str, int], int] = {}
+
+    def fake_run_baseline(
+        name: str,
+        features: pd.DataFrame,
+        horizon: int,
+    ) -> dict:
+        key = (name, horizon)
+        calls[key] = calls.get(key, 0) + 1
+        raw = {
+            "y_true": [100.0] * horizon,
+            "point": [100.0] * horizon,
+        }
+        if name == "cuad":
+            raw["lo"] = [90.0] * horizon
+            raw["hi"] = [110.0] * horizon
+        return raw
+
+    monkeypatch.setattr(runner, "get_settings", lambda: settings)
+    monkeypatch.setattr(runner, "BASELINES", ("nbeats", "cuad"))
+    monkeypatch.setattr(runner, "run_baseline", fake_run_baseline)
+    monkeypatch.setattr(runner.pd, "read_parquet", lambda _: pd.DataFrame())
+
+    payload = runner.run_evaluation(write_table=False)
+
+    assert len(payload["rows"]) == 10
+    assert len(calls) == 10
+    assert set(calls.values()) == {1}

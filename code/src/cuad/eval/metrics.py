@@ -254,3 +254,35 @@ def stratified_coverage(
         "event_flag": event_cov
     }
 
+
+def bootstrap_ci(
+    metric_fn: Callable[..., float],
+    arrays: list[list[float]],
+    *,
+    horizon: int,
+    n_bootstrap: int = 1_000,
+    confidence: float = 0.95,
+    seed: int = 42,
+) -> tuple[float, float]:
+    values = [np.asarray(a, dtype=float) for a in arrays]
+
+    if horizon <= 0:
+        raise ValueError("horizon must be positive")
+    if not values or any(len(a) != len(values[0]) for a in values):
+        raise ValueError("bootstrap arrays must have equal nonzero lengths")
+    if len(values[0]) == 0 or len(values[0]) % horizon != 0:
+        raise ValueError("prediction count must be divisible by horizon")
+
+    n_origins = len(values[0]) // horizon
+    blocks = [a.reshape(n_origins, horizon) for a in values]
+    rng = np.random.default_rng(seed)
+    estimates = []
+
+    for _ in range(n_bootstrap):
+        sampled_origins = rng.integers(0, n_origins, size=n_origins)
+        sample = [a[sampled_origins].reshape(-1).tolist() for a in blocks]
+        estimates.append(metric_fn(*sample))
+
+    tail = (1.0 - confidence) / 2.0
+    lower, upper = np.quantile(estimates, [tail, 1.0 - tail])
+    return float(lower), float(upper)
