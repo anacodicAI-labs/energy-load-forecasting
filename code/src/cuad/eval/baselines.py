@@ -22,7 +22,7 @@ import pandas as pd
 
 from cuad.agents.base import FEATURE_COLS, AgentConfig
 from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
-from cuad.agents.tools import forecast, run_panel, set_global_seeds
+from cuad.agents.tools import forecast, set_global_seeds
 from cuad.config.settings import get_settings
 from cuad.data.schemas import AgentOutput
 from cuad.data.splits import load_splits, slice_by_split
@@ -80,7 +80,7 @@ def rolling_origin_eval(
     has_interval = False
 
     n_test = len(test_df)
-    origins = list(range(0, n_test - horizon, step))
+    origins = list(range(0, n_test - horizon + 1, step))
     if not origins:
         origins = [0]
 
@@ -96,6 +96,14 @@ def rolling_origin_eval(
             train_df["load_mw"],
             AgentConfig(horizon=horizon, hyperparams=hyperparams),
         )
+
+    constant_width_q: float | None = None
+    if method == "constant_width":
+        if _trained_panel is None:
+            raise ValueError("constant_width requires a pre-trained panel")
+        cal_p = cal_df["load_mw"].iloc[:-1].tolist()[:400]
+        cal_y_vals = cal_df["load_mw"].iloc[1:].tolist()[:400]
+        constant_width_q = fit_constant_width(cal_p, cal_y_vals, s.alpha)
 
     for o in origins:
         history = pd.concat(
@@ -150,14 +158,16 @@ def rolling_origin_eval(
                     has_interval = True
 
         elif method == "constant_width":
-            # Panel is pre-trained; just predict with it
-            outs = run_panel(ctx, horizon, train_df, parallel=False)
-            point = combine(outs, method=s.combine_method)
-            # Calibration: use cal residuals (raw naive approach)
-            cal_p = cal_df["load_mw"].iloc[:-1].tolist()[:400]
-            cal_y_vals = cal_df["load_mw"].iloc[1:].tolist()[:400]
-            q = fit_constant_width(cal_p, cal_y_vals, s.alpha)
-            iv = apply_constant_width(point, q, alpha=s.alpha)
+            cols = [c for c in FEATURE_COLS if c in ctx.columns]
+            panel_outs = []
+
+            for agent in _trained_panel:
+                out = agent.predict(ctx[cols].dropna(), horizon)
+                panel_outs.append(out)
+
+            point = combine(panel_outs, method=s.combine_method)
+            iv = apply_constant_width(point, constant_width_q, alpha=s.alpha,)
+
             all_y_true.extend(y_true_slice)
             all_point.extend(point)
             all_lo.extend(iv.lo)
@@ -380,9 +390,21 @@ def run_baseline(name: str, features: pd.DataFrame, horizon: int = 24) -> dict[s
     cal_df = slice_by_split(features, splits, "calibration")
     test_df = slice_by_split(features, splits, "test")
     step = s.eval_roll_step
+    trained_panel = None
 
     if name == "cuad":
         return cuad_interval(train_df, cal_df, test_df, horizon)
+
+    if name == "constant_width":
+        trained_panel = _train_panel_once(train_df, horizon)
+        return rolling_origin_eval(
+        name,
+        features,
+        horizon,
+        train_df=train_df, cal_df=cal_df, test_df=test_df,
+        step=step,
+        _trained_panel=trained_panel,
+        )
 
     # All other methods: rolling-origin over test set, train once
     return rolling_origin_eval(

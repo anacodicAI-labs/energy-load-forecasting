@@ -137,3 +137,72 @@ def test_run_evaluation_reuses_predictions_for_dm(monkeypatch, tmp_path):
     assert len(payload["rows"]) == 10
     assert len(calls) == 10
     assert set(calls.values()) == {1}
+
+
+def test_constant_width_trains_panel_once(monkeypatch):
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from cuad.data.schemas import AgentOutput
+    from cuad.eval import baselines
+
+    class RecordingAgent:
+        def __init__(self, name: str, prediction: float) -> None:
+            self.name = name
+            self.prediction = prediction
+            self.predict_calls = 0
+
+        def predict(self, features: pd.DataFrame, horizon: int) -> AgentOutput:
+            self.predict_calls += 1
+            return AgentOutput(
+                agent=self.name,
+                y_hat=[self.prediction] * horizon,
+                latency_ms=0.0,
+            )
+
+    agents = [
+        RecordingAgent("a", 10.0),
+        RecordingAgent("b", 20.0),
+    ]
+    frames = {
+        "train": pd.DataFrame({"load_mw": [10.0, 11.0]}),
+        "calibration": pd.DataFrame({"load_mw": [20.0, 21.0, 22.0]}),
+        "test": pd.DataFrame({"load_mw": [30.0, 31.0, 32.0, 33.0]}),
+    }
+    settings = SimpleNamespace(
+        splits_path="splits.json",
+        eval_roll_step=1,
+        seed=42,
+        combine_method="mean",
+        alpha=0.1,
+    )
+    train_calls = []
+
+    def fake_train_panel(train_df: pd.DataFrame, horizon: int):
+        train_calls.append(horizon)
+        return agents
+
+    def fail_run_panel(*args, **kwargs):
+        raise AssertionError("constant_width retrained the panel")
+
+    monkeypatch.setattr(baselines, "get_settings", lambda: settings)
+    monkeypatch.setattr(baselines, "load_splits", lambda _: {})
+    monkeypatch.setattr(
+        baselines,
+        "slice_by_split",
+        lambda features, splits, name: frames[name],
+    )
+    monkeypatch.setattr(baselines, "_train_panel_once", fake_train_panel)
+    monkeypatch.setattr(baselines, "run_panel", fail_run_panel, raising=False)
+
+    result = baselines.run_baseline(
+        "constant_width",
+        pd.concat(frames.values(), ignore_index=True),
+        horizon=1,
+    )
+
+    assert train_calls == [1]
+    assert agents[0].predict_calls == 4
+    assert agents[1].predict_calls == 4
+    assert len(result["point"]) == 4
