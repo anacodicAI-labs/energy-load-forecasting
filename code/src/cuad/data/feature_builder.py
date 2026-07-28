@@ -136,7 +136,6 @@ def build_dataset(
             raw_dir=s.raw_dir,
             username=s.iso_ne_username,
             password=s.iso_ne_password,
-            use_synthetic_if_missing=s.use_synthetic_if_missing,
         )
     else:
         load = fetch_eia_load(
