@@ -44,11 +44,18 @@ class SARIMAAgent(BaseAgent):
     def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
         t0 = time.perf_counter()
         
+        hist = X["load_mw"] if "load_mw" in X.columns else self.history
+
         # If we have a fitted SARIMAX model
         if self.model_res is not None:
             try:
-                # Forecast horizon steps ahead
-                forecast = self.model_res.forecast(steps=horizon)
+                if "load_mw" in X.columns:
+                    # Update model state with new observations
+                    updated_res = self.model_res.apply(X["load_mw"].values)
+                    forecast = updated_res.forecast(steps=horizon)
+                else:
+                    # Forecast horizon steps ahead
+                    forecast = self.model_res.forecast(steps=horizon)
                 y_hat = [float(val) for val in forecast]
                 # Ensure correct length
                 if len(y_hat) == horizon:
@@ -62,8 +69,8 @@ class SARIMAAgent(BaseAgent):
                 pass
                 
         # Seasonal Naive fallback: repeat the last 24h
-        if self.history is not None and len(self.history) >= 24:
-            last_24 = list(self.history.iloc[-24:])
+        if hist is not None and len(hist) >= 24:
+            last_24 = list(hist.iloc[-24:])
             y_hat = []
             for i in range(horizon):
                 y_hat.append(float(last_24[i % 24]))

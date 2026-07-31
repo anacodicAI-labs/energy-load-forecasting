@@ -69,11 +69,15 @@ class _TorchLSTM:
         self.model.eval()
         self._last_window = y_scaled[-self.lookback :]
 
-    def predict(self, horizon: int) -> list[float]:
+    def predict(self, horizon: int, recent_y: pd.Series | None = None) -> list[float]:
         if self.model is None:
             return []
         torch = self._ensure_torch()
-        window = np.array(self._last_window, dtype=np.float32)
+        if recent_y is not None and len(recent_y) >= self.lookback:
+            y = recent_y.astype(float).values[-self.lookback:]
+            window = np.array((y - self.mu) / self.sigma, dtype=np.float32)
+        else:
+            window = np.array(self._last_window, dtype=np.float32)
         preds: list[float] = []
         for _ in range(horizon):
             x = torch.tensor(window[-self.lookback :, None][None, ...], dtype=torch.float32)
@@ -107,14 +111,15 @@ class LSTMAgent(BaseAgent):
 
     def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
         t0 = time.perf_counter()
-        hist = self.history.tail(self.lookback) if self.history is not None else pd.Series([10000.0])
+        hist = X["load_mw"] if "load_mw" in X.columns else self.history
+        hist_tail = hist.tail(self.lookback) if hist is not None else pd.Series([10000.0])
         try:
-            y_hat = self._net.predict(horizon)
+            y_hat = self._net.predict(horizon, recent_y=hist)
         except ImportError:
             y_hat = []
         if not y_hat:
-            y1 = float(hist.iloc[-1])
-            y_hat = self._multi_step(y1, hist, horizon)
+            y1 = float(hist_tail.iloc[-1])
+            y_hat = self._multi_step(y1, hist_tail, horizon)
         return AgentOutput(
             agent=self.name,
             y_hat=y_hat,
