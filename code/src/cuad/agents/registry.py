@@ -11,8 +11,12 @@ from cuad.agents.ridge import RidgeAgent
 from cuad.agents.sarima_agent import SARIMAAgent
 from cuad.agents.quantile_agent import QuantileAgent
 from cuad.agents.xgboost_agent import XGBoostAgent
+from cuad.agents.ets_agent import ETSAgent
+from cuad.agents.prophet_agent import ProphetAgent
+from cuad.agents.nbeats_agent import NBEATSAgent
 from cuad.config.settings import Settings, get_settings
 from cuad.agents.base import AgentConfig, BaseAgent
+
 
 AGENT_CLASSES: dict[str, type[BaseAgent]] = {
     "ridge": RidgeAgent,
@@ -20,8 +24,11 @@ AGENT_CLASSES: dict[str, type[BaseAgent]] = {
     "lstm": LSTMAgent,
     "foundation_ts": FoundationTSAgent,
     "sarima": SARIMAAgent,
+    "ets": ETSAgent,
+    "prophet": ProphetAgent,
     "quantile": QuantileAgent,
     "xgboost": XGBoostAgent,
+    "nbeats": NBEATSAgent,
 }
 
 AGENT_FAMILIES: dict[str, str] = {
@@ -30,8 +37,11 @@ AGENT_FAMILIES: dict[str, str] = {
     "lstm": "neural",
     "foundation_ts": "foundation",
     "sarima": "statistical",
+    "ets": "statistical",
+    "prophet": "statistical",
     "quantile": "quantile",
     "xgboost": "tree",
+    "nbeats": "neural",
 }
 
 

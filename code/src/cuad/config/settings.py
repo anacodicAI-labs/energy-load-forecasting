@@ -92,12 +92,16 @@ class Settings(BaseSettings):
         return self.data_dir / "processed"
 
     @property
+    def region_processed_dir(self) -> Path:
+        return self.processed_dir / self.data_region
+
+    @property
     def features_path(self) -> Path:
-        return self.processed_dir / "features.parquet"
+        return self.region_processed_dir / "features.parquet"
 
     @property
     def splits_path(self) -> Path:
-        return self.processed_dir / "splits.json"
+        return self.region_processed_dir / "splits.json"
 
     @property
     def runs_path(self) -> Path:

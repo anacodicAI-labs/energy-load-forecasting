@@ -22,7 +22,7 @@ import pandas as pd
 
 from cuad.agents.base import FEATURE_COLS, AgentConfig
 from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
-from cuad.agents.tools import forecast, run_panel, set_global_seeds
+from cuad.agents.tools import forecast, set_global_seeds
 from cuad.config.settings import get_settings
 from cuad.data.schemas import AgentOutput
 from cuad.data.splits import load_splits, slice_by_split
@@ -55,7 +55,7 @@ def rolling_origin_eval(
     """Evaluate *method* with rolling forecast origins across the full test set.
 
     For each origin ``o`` in ``range(0, len(test_df) - horizon, step)``:
-      1. Build a context window ending at origin (using the last 168 rows).
+      1. Build a context window ending immediately before the origin.
       2. Generate a ``horizon``-step forecast.
       3. Collect the corresponding ground-truth values.
 
@@ -80,15 +80,43 @@ def rolling_origin_eval(
     has_interval = False
 
     n_test = len(test_df)
-    origins = list(range(0, n_test - horizon, step))
+    origins = list(range(0, n_test - horizon + 1, step))
     if not origins:
         origins = [0]
 
+    if method == "nbeats":
+        hyperparams = get_agent_hyperparams("nbeats", s)
+        nbeats_agent = create_agent(
+            "nbeats",
+            hyperparams=hyperparams,
+            settings=s,
+        )
+        nbeats_agent.fit(
+            train_df,
+            train_df["load_mw"],
+            AgentConfig(horizon=horizon, hyperparams=hyperparams),
+        )
+
+    constant_width_q: float | None = None
+    if method == "constant_width":
+        if _trained_panel is None:
+            raise ValueError("constant_width requires a pre-trained panel")
+        cal_p = cal_df["load_mw"].iloc[:-1].tolist()[:400]
+        cal_y_vals = cal_df["load_mw"].iloc[1:].tolist()[:400]
+        constant_width_q = fit_constant_width(cal_p, cal_y_vals, s.alpha)
+
     for o in origins:
-        ctx_end = o + 1  # exclusive
-        ctx_start = max(0, ctx_end - 168)
-        ctx = test_df.iloc[ctx_start:ctx_end]
+        history = pd.concat(
+            [
+                train_df,
+                cal_df,
+                test_df.iloc[:o],
+            ],
+            ignore_index=True,
+        )
+        ctx = history.tail(168)
         y_true_slice = test_df["load_mw"].iloc[o: o + horizon].tolist()
+
         if len(y_true_slice) < horizon:
             continue  # skip incomplete final window
 
@@ -97,10 +125,27 @@ def rolling_origin_eval(
             all_y_true.extend(y_true_slice)
             all_point.extend(y_hat)
 
+        elif method == "ets":
+            y_hat = ets_forecast(history, horizon)
+
+            all_y_true.extend(y_true_slice)
+            all_point.extend(y_hat)
+
+        elif method == "prophet":
+            y_hat = prophet_forecast(history, horizon)
+
+            all_y_true.extend(y_true_slice)
+            all_point.extend(y_hat)
+
+        elif method == "nbeats":
+            y_hat = nbeats_agent.predict(history, horizon).y_hat
+            all_y_true.extend(y_true_slice)
+            all_point.extend(y_hat)
+
         elif method in ("sarima", "quantile", "lightgbm_only"):
-            agent_name = "sarima" if method == "sarima" else (
-                "quantile" if method == "quantile" else "lightgbm"
-            )
+            agent_name = "sarima" if method == "sarima" else(
+                "quantile" if method == "quantile" else "lightgbm")
+            
             out = forecast(agent_name, ctx, horizon, train_df=train_df)
             all_y_true.extend(y_true_slice)
             all_point.extend(out.y_hat)
@@ -113,14 +158,16 @@ def rolling_origin_eval(
                     has_interval = True
 
         elif method == "constant_width":
-            # Panel is pre-trained; just predict with it
-            outs = run_panel(ctx, horizon, train_df, parallel=False)
-            point = combine(outs, method=s.combine_method)
-            # Calibration: use cal residuals (raw naive approach)
-            cal_p = cal_df["load_mw"].iloc[:-1].tolist()[:400]
-            cal_y_vals = cal_df["load_mw"].iloc[1:].tolist()[:400]
-            q = fit_constant_width(cal_p, cal_y_vals, s.alpha)
-            iv = apply_constant_width(point, q, alpha=s.alpha)
+            cols = [c for c in FEATURE_COLS if c in ctx.columns]
+            panel_outs = []
+
+            for agent in _trained_panel:
+                out = agent.predict(ctx[cols].dropna(), horizon)
+                panel_outs.append(out)
+
+            point = combine(panel_outs, method=s.combine_method)
+            iv = apply_constant_width(point, constant_width_q, alpha=s.alpha,)
+
             all_y_true.extend(y_true_slice)
             all_point.extend(point)
             all_lo.extend(iv.lo)
@@ -168,6 +215,62 @@ def seasonal_naive(features: pd.DataFrame, horizon: int) -> list[float]:
         return [last] * horizon
     return [float(y.iloc[-168 + (h % 168)]) for h in range(horizon)]
 
+def ets_forecast(
+    history: pd.DataFrame,
+    horizon: int,
+) -> list[float]:
+    from statsmodels.tsa.holtwinters import ExponentialSmoothing
+
+    y = history["load_mw"].dropna().astype(float)
+
+    model = ExponentialSmoothing(
+        y,
+        trend="add",
+        seasonal="add",
+        seasonal_periods=24,
+        initialization_method="estimated",
+    )
+
+    fitted = model.fit(optimized=True)
+    prediction = fitted.forecast(horizon)
+
+    return prediction.astype(float).tolist()
+
+
+def prophet_forecast(
+    history: pd.DataFrame,
+    horizon: int,
+) -> list[float]:
+    from prophet import Prophet
+
+    prophet_df = (
+        history[["timestamp", "load_mw"]]
+        .dropna()
+        .rename(columns={
+            "timestamp": "ds",
+            "load_mw": "y",
+        })
+    )
+    prophet_df["ds"] = (
+    pd.to_datetime(prophet_df["ds"], utc=True).dt.tz_localize(None))
+
+    model = Prophet(
+        daily_seasonality=True,
+        weekly_seasonality=True,
+        yearly_seasonality=False,
+    )
+    model.fit(prophet_df)
+
+    future = model.make_future_dataframe(
+        periods=horizon,
+        freq="h",
+        include_history=False,
+    )
+
+    prediction = model.predict(future)
+
+    return prediction["yhat"].astype(float).tolist()
+
 
 def constant_width_conformal(
     cal_points: list[float],
@@ -201,6 +304,7 @@ def _calibrate_panel(
     fitted_panel: list,
     cal_df: pd.DataFrame,
     train_df: pd.DataFrame,
+    horizon: int,
 ) -> tuple[list[float], list[float], list[float]]:
     """Run fitted agents over the calibration split (predict-only, no re-training).
 
@@ -215,23 +319,23 @@ def _calibrate_panel(
 
     # Use every eval_roll_step-th hour in the calibration set as an origin
     step = max(1, s.eval_roll_step)
-    for i in range(0, len(cal_df) - 1, step):
-        ctx_start = max(0, i - 167)
-        ctx = cal_df.iloc[ctx_start: i + 1]
+    for o in range(0, len(cal_df) - horizon + 1, step):
+        history = pd.concat([train_df, cal_df.iloc[:o]], ignore_index=True)
+        ctx = history.tail(168)
         if len(ctx) < 1:
             continue
         panel_outs = []
         for agent in fitted_panel:
             try:
-                out = agent.predict(ctx[cols].dropna(), 1)
+                out = agent.predict(ctx[cols].dropna(), horizon)
                 panel_outs.append(out)
             except Exception:
                 continue
         if len(panel_outs) < 2:
             continue
-        cal_p.append(combine(panel_outs, method=s.combine_method)[0])
-        cal_s.append(spread(panel_outs, metric=s.spread_metric)[0])
-        cal_y.append(float(cal_df.iloc[i + 1]["load_mw"]))
+        cal_p.extend(combine(panel_outs, method=s.combine_method))
+        cal_s.extend(spread(panel_outs, metric=s.spread_metric))
+        cal_y.extend(cal_df["load_mw"].iloc[o: o + horizon].astype(float).tolist())
 
     return cal_p, cal_s, cal_y
 
@@ -245,7 +349,7 @@ def cuad_interval(
     """Full CUAD pipeline with correct train-once / calibrate-once design.
 
     1. Train panel on train_df (once).
-    2. Predict across cal_df with rolling 1-step windows (no re-training).
+    2. Predict across cal_df with rolling horizon-matched windows (no re-training).
     3. Fit split-conformal q_hat from calibration residuals.
     4. Run rolling-origin evaluation on test_df using frozen panel + q_hat.
     """
@@ -255,7 +359,7 @@ def cuad_interval(
     fitted_panel = _train_panel_once(train_df, horizon)
 
     # Step 2+3: calibrate
-    cal_p, cal_s, cal_y = _calibrate_panel(fitted_panel, cal_df, train_df)
+    cal_p, cal_s, cal_y = _calibrate_panel(fitted_panel, cal_df, train_df, horizon)
     q_hat = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha)
 
     # Step 4: rolling test evaluation
@@ -286,9 +390,21 @@ def run_baseline(name: str, features: pd.DataFrame, horizon: int = 24) -> dict[s
     cal_df = slice_by_split(features, splits, "calibration")
     test_df = slice_by_split(features, splits, "test")
     step = s.eval_roll_step
+    trained_panel = None
 
     if name == "cuad":
         return cuad_interval(train_df, cal_df, test_df, horizon)
+
+    if name == "constant_width":
+        trained_panel = _train_panel_once(train_df, horizon)
+        return rolling_origin_eval(
+        name,
+        features,
+        horizon,
+        train_df=train_df, cal_df=cal_df, test_df=test_df,
+        step=step,
+        _trained_panel=trained_panel,
+        )
 
     # All other methods: rolling-origin over test set, train once
     return rolling_origin_eval(
