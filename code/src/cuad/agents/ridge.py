@@ -34,8 +34,9 @@ class RidgeAgent(BaseAgent):
 
     def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
         t0 = time.perf_counter()
+        hist = X["load_mw"] if "load_mw" in X.columns else self.history
         y_hat = self._recursive_multi_step(
-            X, horizon, self._predict_row, history=self.history
+            X, horizon, self._predict_row, history=hist
         )
         return AgentOutput(
             agent=self.name,
