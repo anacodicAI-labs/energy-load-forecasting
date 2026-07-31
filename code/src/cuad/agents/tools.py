@@ -99,4 +99,4 @@ def run_panel(
     ok = [o for o in outputs if "error" not in o.meta]
     if len(ok) < 2:
         raise RuntimeError(f"Panel needs ≥2 agents; only {len(ok)} succeeded")
-    return ok
+    return outputs
