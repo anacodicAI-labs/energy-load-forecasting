@@ -1,20 +1,19 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 import requests
 
 from cuad.data.cache import load_cached_csv, save_cached_csv
-from cuad.data.sources.synthetic import generate_synthetic_load
 
 
 def _normalize_load_df(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     ts_col = next((c for c in ["BeginDate", "timestamp", "Date", "date"] if c in out.columns), None)
     load_col = next(
-        (c for c in ["LoadMw", "load_mw", "GenMw", "Value", "load"] if c in out.columns),
+        (c for c in ["LoadMw", "Load", "load_mw", "GenMw", "Value", "load"] if c in out.columns),
         None,
     )
     if ts_col is None or load_col is None:
@@ -33,46 +32,56 @@ def fetch_iso_ne_load(
     raw_dir: Path,
     username: str = "",
     password: str = "",
-    use_synthetic_if_missing: bool = True,
 ) -> pd.DataFrame:
+    """Fetch hourly ISO-NE system load from the ISO-NE web services API.
+
+    Real data only: this reads from cache or the live API. If credentials are
+    missing or the API returns no rows, it raises instead of silently
+    fabricating data.
+    """
     cache = raw_dir / "iso_ne" / f"load_{start}_{end}.csv"
     cached = load_cached_csv(cache)
     if cached is not None and not cached.empty:
         cached = _normalize_load_df(cached.assign(region=region) if "region" not in cached.columns else cached)
         return cached.assign(region=region)
 
-    if username and password:
-        session = requests.Session()
-        session.auth = (username, password)
-        base = "https://webservices.iso-ne.com/api/v1.1"
-        rows: list[dict] = []
-        day = start
-        while day <= end:
-            day_str = day.strftime("%Y%m%d")
-            url = f"{base}/hourlyload/day/{day_str}/location/.Z.ISONE"
-            resp = session.get(url, headers={"Accept": "application/json"}, timeout=30)
-            if resp.status_code == 200:
-                data = resp.json()
-                for key in data:
-                    inner = data[key]
-                    if isinstance(inner, dict):
-                        for sub in inner.values():
-                            if isinstance(sub, list):
-                                rows.extend(sub)
-            day += timedelta(days=1)
-        if rows:
-            df = pd.DataFrame(rows)
-            df = _normalize_load_df(df)
-            df["region"] = region
-            save_cached_csv(df, cache)
-            return df
+    if not (username and password):
+        raise RuntimeError(
+            "ISO-NE credentials missing: set ISO_NE_USERNAME and ISO_NE_PASSWORD "
+            "to pull real load data (synthetic fallback has been removed)."
+        )
 
-    if use_synthetic_if_missing:
-        hours = int((datetime.combine(end, datetime.min.time()) - datetime.combine(start, datetime.min.time())).total_seconds() // 3600) + 24
-        hours = max(hours, 8760)
-        start_dt = datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc)
-        df = generate_synthetic_load(start_dt, hours=hours, region=region)
-        save_cached_csv(df, cache)
-        return df
+    session = requests.Session()
+    session.auth = (username, password)
+    base = "https://webservices.iso-ne.com/api/v1.1"
+    rows: list[dict] = []
+    failures: list[str] = []
+    day = start
+    while day <= end:
+        day_str = day.strftime("%Y%m%d")
+        url = f"{base}/hourlysysload/day/{day_str}"
+        resp = session.get(url, headers={"Accept": "application/json"}, timeout=30)
+        if resp.status_code == 200:
+            data = resp.json()
+            for key in data:
+                inner = data[key]
+                if isinstance(inner, dict):
+                    for sub in inner.values():
+                        if isinstance(sub, list):
+                            rows.extend(sub)
+        else:
+            failures.append(f"{day_str}:{resp.status_code}")
+        day += timedelta(days=1)
 
-    raise RuntimeError("ISO-NE credentials missing and synthetic fallback disabled")
+    if not rows:
+        raise RuntimeError(
+            f"ISO-NE API returned no load data for {start}..{end}. "
+            f"Check credentials, date range, and the endpoint. "
+            f"Failed days (day:status): {failures or 'none'}."
+        )
+
+    df = pd.DataFrame(rows)
+    df = _normalize_load_df(df)
+    df["region"] = region
+    save_cached_csv(df, cache)
+    return df
