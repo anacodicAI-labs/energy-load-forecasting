@@ -24,6 +24,5 @@ if __name__ == "__main__":
         raw_dir=s.raw_dir,
         username=s.iso_ne_username,
         password=s.iso_ne_password,
-        use_synthetic_if_missing=s.use_synthetic_if_missing,
     )
     print(f"Pulled {len(df)} load rows ({start} → {end}) → {s.raw_dir / 'iso_ne'}")
