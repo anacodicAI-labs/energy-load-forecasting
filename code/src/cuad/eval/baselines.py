@@ -101,8 +101,7 @@ def rolling_origin_eval(
     if method == "constant_width":
         if _trained_panel is None:
             raise ValueError("constant_width requires a pre-trained panel")
-        cal_p = cal_df["load_mw"].iloc[:-1].tolist()[:400]
-        cal_y_vals = cal_df["load_mw"].iloc[1:].tolist()[:400]
+        cal_p, _, cal_y_vals = _calibrate_panel(_trained_panel, cal_df, train_df, horizon)
         constant_width_q = fit_constant_width(cal_p, cal_y_vals, s.alpha)
 
     for o in origins:
