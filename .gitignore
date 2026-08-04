@@ -7,14 +7,14 @@ __pycache__/
 *.egg-info/
 
 # Artifacts
-# runs/
-# saved_models/
-# results/
+runs/
+saved_models/
+results/
 
-# Data caches (regenerate via build-data)
-# data/raw/
-# data/processed/*.parquet
-# data/processed/splits.json
+# Data caches (regenerate via build-data). Anchored to code/ where the data lives;
+# a bare "data/raw/" is anchored to the repo root and would not match code/data/.
+code/data/raw/
+code/data/processed/
 
 # IDE
 .DS_Store
