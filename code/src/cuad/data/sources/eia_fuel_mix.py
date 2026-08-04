@@ -13,6 +13,7 @@ ISO-NE (respondent ISNE) reports these fuel type codes:
 """
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,6 +29,27 @@ _PAGE_SIZE = 5000  # max rows per EIA API page
 
 # EIA fuel type codes reported by ISO-NE (ISNE).
 FUELTYPES: list[str] = ["COL", "NG", "NUC", "OIL", "OTH", "SUN", "WAT", "WND"]
+
+
+def _meta_path(cache: Path) -> Path:
+    """Sidecar that records where a cached CSV came from ('eia' or 'synthetic')."""
+    return cache.with_suffix(cache.suffix + ".meta.json")
+
+
+def _write_provenance(cache: Path, source: str) -> None:
+    """Stamp the cache's provenance so synthetic data is distinguishable at rest."""
+    _meta_path(cache).write_text(json.dumps({"source": source}))
+
+
+def _read_provenance(cache: Path) -> str | None:
+    """Recorded source for a cached CSV, or None when no sidecar exists (legacy)."""
+    meta = _meta_path(cache)
+    if not meta.is_file():
+        return None
+    try:
+        return json.loads(meta.read_text()).get("source")
+    except (ValueError, OSError):
+        return None
 
 
 def _fetch_page(
@@ -92,6 +114,13 @@ def fetch_eia_fuel_mix(
     # --- cache hit ---
     cached = load_cached_csv(cache)
     if cached is not None and not cached.empty:
+        # Never serve synthetic-sourced cache to a caller who has a real key.
+        if api_key and _read_provenance(cache) == "synthetic":
+            raise RuntimeError(
+                f"cached fuel mix at {cache} was written from SYNTHETIC data, but an "
+                f"api_key is present. Delete {cache} and {_meta_path(cache)}, then "
+                f"re-fetch to get real EIA data."
+            )
         cached["timestamp"] = pd.to_datetime(cached["timestamp"], utc=True)
         return (
             cached[["timestamp", "fueltype", "gen_mwh"]]
@@ -134,6 +163,7 @@ def fetch_eia_fuel_mix(
                 .reset_index(drop=True)
             )
             save_cached_csv(out, cache)
+            _write_provenance(cache, "eia")
             return out
 
     # --- synthetic fallback ---
@@ -148,6 +178,7 @@ def fetch_eia_fuel_mix(
         start_dt = datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc)
         out = generate_synthetic_fuel_mix(start_dt, hours=hours)
         save_cached_csv(out, cache)
+        _write_provenance(cache, "synthetic")
         return out
 
     raise RuntimeError(
