@@ -41,7 +41,8 @@ class FoundationTSAgent(BaseAgent):
 
     def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
         t0 = time.perf_counter()
-        hist = self.history if self.history is not None else pd.Series([10000.0])
+        hist = X["load_mw"] if "load_mw" in X.columns else self.history
+        hist = hist if hist is not None else pd.Series([10000.0])
         cost = None
         if self._pipeline is not None:
             try:
