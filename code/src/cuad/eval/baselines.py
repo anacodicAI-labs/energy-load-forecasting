@@ -101,8 +101,7 @@ def rolling_origin_eval(
     if method == "constant_width":
         if _trained_panel is None:
             raise ValueError("constant_width requires a pre-trained panel")
-        cal_p = cal_df["load_mw"].iloc[:-1].tolist()[:400]
-        cal_y_vals = cal_df["load_mw"].iloc[1:].tolist()[:400]
+        cal_p, _, cal_y_vals = _calibrate_panel(_trained_panel, cal_df, train_df, horizon)
         constant_width_q = fit_constant_width(cal_p, cal_y_vals, s.alpha)
 
     for o in origins:
@@ -158,7 +157,7 @@ def rolling_origin_eval(
                     has_interval = True
 
         elif method == "constant_width":
-            cols = [c for c in FEATURE_COLS if c in ctx.columns]
+            cols = [c for c in FEATURE_COLS + ["load_mw"] if c in ctx.columns]
             panel_outs = []
 
             for agent in _trained_panel:
@@ -180,7 +179,7 @@ def rolling_origin_eval(
             # Re-run pre-trained agents in predict-only mode
             panel_outs = []
             for agent in _trained_panel:
-                cols = [c for c in FEATURE_COLS if c in ctx.columns]
+                cols = [c for c in FEATURE_COLS + ["load_mw"] if c in ctx.columns]
                 out = agent.predict(ctx[cols].dropna(), horizon)
                 panel_outs.append(out)
             point = combine(panel_outs, method=s.combine_method)
@@ -312,7 +311,7 @@ def _calibrate_panel(
     Uses a rolling 168-row context window at each calibration step.
     """
     s = get_settings()
-    cols = [c for c in FEATURE_COLS if c in cal_df.columns]
+    cols = [c for c in FEATURE_COLS + ["load_mw"] if c in cal_df.columns]
     cal_p: list[float] = []
     cal_s: list[float] = []
     cal_y: list[float] = []
