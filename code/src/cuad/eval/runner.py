@@ -10,7 +10,6 @@ from cuad.eval.baselines import run_baseline
 from cuad.eval.metrics import bootstrap_ci, mape
 from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, cwc, energy_score, dm_test
 from cuad.eval.results import write_results
-from cuad.orchestration.pipeline_runner import run_pipeline
 
 BASELINES = ("seasonal_naive", "sarima", "quantile", "lightgbm_only", "ets", "prophet", "nbeats", "constant_width", "cuad")
 
@@ -27,27 +26,6 @@ def evaluate(
         from cuad.data.feature_builder import build_dataset
         build_dataset(s)
     features = pd.read_parquet(s.features_path)
-
-    if method == "cuad_panelcast":
-        state = run_pipeline(region=s.data_region, horizon=horizon, ensure_data=False)
-        test = features.tail(horizon * 2)
-        y_true = test["load_mw"].head(len(state["point"])).tolist()
-        lo = state["interval"]["lo"]
-        hi = state["interval"]["hi"]
-        point = state["point"]
-        row = {
-            "method": "cuad",
-            "horizon": horizon,
-            "dataset": dataset,
-            **point_metrics(y_true, point),
-            "PICP": picp(y_true, lo, hi),
-            "PINAW": pinaw(y_true, lo, hi),
-            "CWC": cwc(y_true, lo, hi, alpha=s.alpha),
-            "Winkler": winkler(y_true, lo, hi, alpha=s.alpha),
-            "Energy_Score": energy_score(y_true, lo, hi),
-            "run_id": state["run_id"],
-        }
-        return row
 
     if raw is None:
         raw = run_baseline(method, features, horizon)
