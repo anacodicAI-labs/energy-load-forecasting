@@ -34,13 +34,14 @@ class Settings(BaseSettings):
     cal_frac: float = Field(default=0.15, validation_alias="PANELCAST_DATA_CAL_FRAC")
     cache_enabled: bool = Field(default=True, validation_alias="PANELCAST_DATA_CACHE_ENABLED")
     use_synthetic_if_missing: bool = Field(
-        default=True, validation_alias="PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING"
+        default=False, validation_alias="PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING"
     )
 
     iso_ne_username: str = Field(default="", validation_alias="ISO_NE_USERNAME")
     iso_ne_password: str = Field(default="", validation_alias="ISO_NE_PASSWORD")
     noaa_token: str = Field(default="", validation_alias="NOAA_TOKEN")
     eia_api_key: str = Field(default="", validation_alias="EIA_API_KEY")
+    acn_api_token: str = Field(default="", validation_alias="ACN_API_TOKEN")
 
     panel: str = Field(
         default="ridge,lightgbm,lstm,foundation_ts",
