@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     cal_frac: float = Field(default=0.15, validation_alias="PANELCAST_DATA_CAL_FRAC")
     cache_enabled: bool = Field(default=True, validation_alias="PANELCAST_DATA_CACHE_ENABLED")
     use_synthetic_if_missing: bool = Field(
-        default=True, validation_alias="PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING"
+        default=False, validation_alias="PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING"
     )
 
     iso_ne_username: str = Field(default="", validation_alias="ISO_NE_USERNAME")
