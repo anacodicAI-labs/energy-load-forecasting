@@ -2,8 +2,20 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from cuad.data.sources import eia_fuel_mix
-from cuad.data.sources.eia_fuel_mix import _PAGE_SIZE, FUELTYPES, fetch_eia_fuel_mix
+from cuad.data.sources.eia_fuel_mix import (
+    _PAGE_SIZE,
+    FUELTYPES,
+    _read_provenance,
+    fetch_eia_fuel_mix,
+)
+
+
+def _cache_path(tmp_path):
+    # matches fetch_eia_fuel_mix's cache naming for ISO-NE (respondent ISNE)
+    return tmp_path / "eia" / "fuelmix_ISNE_2024-01-01_2024-01-01.csv"
 
 
 class _FakeResp:
@@ -106,3 +118,41 @@ def test_cache_round_trip(tmp_path, monkeypatch):
     assert list(second.columns) == ["timestamp", "fueltype", "gen_mwh"]
     assert second["gen_mwh"].tolist() == first["gen_mwh"].tolist()
     assert str(second["timestamp"].dt.tz) == "UTC"
+
+
+def test_synthetic_write_is_marked(tmp_path):
+    fetch_eia_fuel_mix(
+        date(2024, 1, 1), date(2024, 1, 1), region="ISO-NE",
+        raw_dir=tmp_path, api_key="", use_synthetic_if_missing=True,
+    )
+    assert _read_provenance(_cache_path(tmp_path)) == "synthetic"
+
+
+def test_real_write_is_marked(tmp_path, monkeypatch):
+    data = [_row("2024-01-01T00", "NG", "5000")]
+
+    def fake_get(*args, **kwargs):
+        offset = kwargs["params"]["offset"]
+        return _FakeResp(data if offset == 0 else [])
+
+    monkeypatch.setattr(eia_fuel_mix.requests, "get", fake_get)
+    fetch_eia_fuel_mix(
+        date(2024, 1, 1), date(2024, 1, 1), region="ISO-NE",
+        raw_dir=tmp_path, api_key="KEY",
+    )
+    assert _read_provenance(_cache_path(tmp_path)) == "eia"
+
+
+def test_synthetic_cache_with_key_raises(tmp_path):
+    # First a synthetic write (no key), then a call WITH a key must refuse the
+    # synthetic-sourced cache rather than silently serving fake data.
+    fetch_eia_fuel_mix(
+        date(2024, 1, 1), date(2024, 1, 1), region="ISO-NE",
+        raw_dir=tmp_path, api_key="", use_synthetic_if_missing=True,
+    )
+    assert _read_provenance(_cache_path(tmp_path)) == "synthetic"
+    with pytest.raises(RuntimeError, match="SYNTHETIC"):
+        fetch_eia_fuel_mix(
+            date(2024, 1, 1), date(2024, 1, 1), region="ISO-NE",
+            raw_dir=tmp_path, api_key="KEY",
+        )
