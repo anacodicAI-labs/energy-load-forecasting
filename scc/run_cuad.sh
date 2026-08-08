@@ -102,6 +102,12 @@ echo "--- Step 5: ablation ---"
 python main.py eval --ablation
 echo "[done] eval --ablation"
 
+# Step 6: Carbon-Aware Scheduler (Phase B)
+echo ""
+echo "--- Step 6: carbon scheduler ---"
+python carbon_sim.py
+echo "[done] carbon_sim"
+
 echo ""
 echo "============================================"
 echo "  All steps completed successfully."
