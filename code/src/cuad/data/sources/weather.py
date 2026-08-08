@@ -29,7 +29,7 @@ def fetch_open_meteo(
 ) -> pd.DataFrame:
     cache = None
     if raw_dir is not None:
-        cache = raw_dir / "weather" / f"open_meteo_{start}_{end}.csv"
+        cache = raw_dir / "weather" / f"open_boston_{start}_{end}.csv"
         cached = load_cached_csv(cache)
         if cached is not None and not cached.empty:
             cached["timestamp"] = pd.to_datetime(cached["timestamp"], utc=True)
