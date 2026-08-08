@@ -11,7 +11,7 @@
 #$ -o scc/logs/cuad_$JOB_ID.log
 
 # ----- Resources -------------------------------------------------------------
-#$ -P ds598          # <-- CHANGE to your SCC project name
+#$ -P llm-plastsurg  # <-- CHANGE to your SCC project name
 #$ -l gpus=1         # 1 GPU (V100 or A100 depending on availability)
 #$ -l gpu_c=7.0      # Minimum compute capability (7.0 = V100, 8.0 = A100)
 #$ -pe omp 8         # 8 CPU cores to feed the GPU
