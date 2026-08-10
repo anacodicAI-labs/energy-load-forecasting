@@ -19,13 +19,20 @@ results/
 code/data/raw/*
 code/data/processed/
 
-# Exception: the ResStock HVAC building is a tracked PAPER INPUT, not a
-# regenerable cache. It has no fetch code and its provenance was recovered by
-# fingerprint (see the sidecar). Keep it and its sidecar under version control.
+# Exception: the ResStock HVAC buildings are tracked PAPER INPUTS, not
+# regenerable caches. They have no fetch code (downloaded from the OEDI data
+# lake) and each carries a provenance sidecar. The MA buildings are the
+# heat-pump sensitivity set produced by scripts/select_hvac_building.py.
 !code/data/raw/nrel/
 code/data/raw/nrel/*
 !code/data/raw/nrel/bldg1_AL_week.parquet
 !code/data/raw/nrel/bldg1_AL_week.parquet.provenance.json
+!code/data/raw/nrel/bldg486202_MA_year.parquet
+!code/data/raw/nrel/bldg486202_MA_year.parquet.provenance.json
+!code/data/raw/nrel/bldg286081_MA_year.parquet
+!code/data/raw/nrel/bldg286081_MA_year.parquet.provenance.json
+!code/data/raw/nrel/bldg274807_MA_year.parquet
+!code/data/raw/nrel/bldg274807_MA_year.parquet.provenance.json
 
 # IDE
 .DS_Store
