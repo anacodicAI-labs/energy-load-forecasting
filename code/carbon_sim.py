@@ -39,7 +39,12 @@ from cuad.config.settings import get_settings
 from cuad.data.sources.eia import _respondent
 from cuad.data.sources.eia_fuel_mix import _read_provenance, fetch_eia_fuel_mix
 from cuad.scheduler.adapters import acn_to_jobs, nrel_to_jobs
-from cuad.scheduler.greedy import _window_cost, schedule
+from cuad.scheduler.greedy import (
+    _window_cost,
+    schedule,
+    schedule_optimal,
+    schedule_preemptible,
+)
 from cuad.scheduler.jobs import Job, duration_h, slack_h
 
 NREL_WEEK = Path("data/raw/nrel/bldg1_AL_week.parquet")
@@ -95,9 +100,46 @@ def _classify_unplaced(job: Job, carbon: pd.Series) -> str:
     return "nan_carbon" if any_covered else "infeasible_window"
 
 
-def evaluate(jobs: list[Job], carbon: pd.Series, baseline_hours: dict[str, pd.Timestamp]) -> dict:
-    """Optimal vs do-nothing baseline, compared over the shared placed set."""
-    opt = schedule(jobs, carbon)
+def evaluate(
+    jobs: list[Job],
+    carbon: pd.Series,
+    baseline_hours: dict[str, pd.Timestamp],
+    *,
+    capacity_kw: float | None = None,
+    method: str = "floored",
+    arms: tuple[str, ...] = (),
+) -> dict:
+    """Carbon-aware vs do-nothing baseline, compared over the shared placed set.
+
+    method:
+      "floored" (default) passes baseline_hours to schedule(), so the baseline
+        floor and the fallback are active: a job the optimizer cannot place (or
+        can only place at a cost above doing nothing) runs at its baseline hour
+        at full carbon and STAYS in the accounting (it contributes 0 saving but
+        keeps its baseline cost in the denominator). This is the current decided
+        semantics and what the paper's numbers reproduce from.
+      "exclude" is the legacy path: baseline_hours is NOT passed to schedule(),
+        so an unplaceable job is dropped from the optimizer arm and therefore
+        from the shared set. Kept behind this flag on purpose; not deleted.
+
+    capacity_kw is an optional per-hour cap on cumulative SHIFTED power_kw
+    (Option A: fallback load lands at baseline unconditionally and does not
+    consume the cap). None means uncapped.
+
+    arms names extra exact-MILP schedulers to run for the SAME jobs / cap /
+    baseline and report next to greedy -- any of ("optimal", "preemptible").
+    "optimal" is the greedy-vs-optimal gap (appendix D); "preemptible" the
+    contiguity cost (appendix E). Both are the cap-exempt do-nothing MILPs, so
+    their totals sit under the same baseline floor as greedy and are directly
+    comparable. Each arm's saved is measured against the same shared-set baseline
+    total as greedy.
+    """
+    if method == "floored":
+        opt = schedule(jobs, carbon, capacity_kw=capacity_kw, baseline_hours=baseline_hours)
+    elif method == "exclude":
+        opt = schedule(jobs, carbon, capacity_kw=capacity_kw)
+    else:
+        raise ValueError(f"unknown method {method!r}; use 'floored' or 'exclude'")
     opt_a = opt["assignments"]
     by_id = {j.job_id: j for j in jobs}
 
@@ -126,11 +168,14 @@ def evaluate(jobs: list[Job], carbon: pd.Series, baseline_hours: dict[str, pd.Ti
         return b, o, b - o
 
     causes = Counter(_classify_unplaced(by_id[jid], carbon) for jid in opt["infeasible"])
-    return {
+    result = {
+        "method": method,
+        "capacity_kw": capacity_kw,
         "n_jobs": len(jobs),
         "placed_opt": len(opt_a),
         "placed_base": len(base_a),
         "shared": len(shared),
+        "total_gco2": float(opt["total_gco2"]),
         "unplaced_infeasible": causes.get("infeasible_window", 0),
         "unplaced_nan": causes.get("nan_carbon", 0),
         "all": agg(rows),
@@ -139,6 +184,26 @@ def evaluate(jobs: list[Job], carbon: pd.Series, baseline_hours: dict[str, pd.Ti
         "n_pinned": sum(1 for r in rows if r[2] == 0),
         "pinned_delta": agg([r for r in rows if r[2] == 0])[2],
     }
+
+    if arms:
+        arm_fns = {"optimal": schedule_optimal, "preemptible": schedule_preemptible}
+        b_all = result["all"][0]  # shared-set baseline total (same yardstick as greedy)
+        arm_out: dict[str, dict] = {}
+        for name in arms:
+            if name not in arm_fns:
+                raise ValueError(f"unknown arm {name!r}; use 'optimal' or 'preemptible'")
+            r = arm_fns[name](
+                jobs, carbon, capacity_kw=capacity_kw, baseline_hours=baseline_hours
+            )
+            saved = b_all - r["total_gco2"]
+            arm_out[name] = {
+                "total_gco2": r["total_gco2"],
+                "saved": saved,
+                "pct_all": saved / b_all * 100.0 if b_all else 0.0,
+                "status": r.get("status"),
+            }
+        result["arms"] = arm_out
+    return result
 
 
 def _pct(delta: float, base: float) -> str:
@@ -157,7 +222,82 @@ def sweep_row(flex: int, e: dict) -> None:
           f"{_pct(d, b):>7} {_pct(dm, bm):>9}")
 
 
+# Load-bearing numbers the paper reports. If wiring changes move any of these,
+# STOP -- a silent drift here is a wrong number in the manuscript. Values are the
+# regenerated handoff truth (notes/carbon-scheduler-handoff.md, section 2).
+ANCHOR_HVAC_UNCAPPED = {0: 0.00, 1: 1.85, 2: 3.39, 4: 5.93, 6: 8.67}
+ANCHOR_HVAC_F6_CAPPED = {"ISO-NE": 7.22, "CAISO": 15.36}
+ANCHOR_PEAK_KW = 2.761
+
+
+def _pct_all(e: dict) -> float:
+    b, _, d = e["all"]
+    return d / b * 100.0 if b else 0.0
+
+
+def check_anchors() -> None:
+    """Regression gate: reproduce the handoff's load-bearing numbers or STOP.
+
+    Prints each anchor's computed value next to its expected value and raises
+    SystemExit on the first mismatch, so a commit can be gated on `python
+    carbon_sim.py` completing this block without exit.
+    """
+    wk = (date(2019, 7, 12), date(2019, 7, 23))
+    isne = load_carbon(*wk, region="ISO-NE")
+    caiso = load_carbon(*wk, region="CAISO")
+    peak = round(max(j.power_kw for j in build_hvac(NREL_WEEK, 0)[0]), 6)
+
+    print("=== ANCHOR CHECKS (gate; must pass before commit) ===")
+    failures: list[str] = []
+
+    ok_peak = abs(peak - ANCHOR_PEAK_KW) <= 0.001
+    print(f"[{'PASS' if ok_peak else 'FAIL'}] HVAC observed peak: computed={peak:.3f} kW "
+          f"expected={ANCHOR_PEAK_KW:.3f} kW")
+    if not ok_peak:
+        failures.append(f"peak {peak:.3f} != {ANCHOR_PEAK_KW}")
+
+    # Anchors 1 + 2: flex-6 HVAC, cap = observed peak, floored, both grids.
+    for grid, carbon in (("ISO-NE", isne), ("CAISO", caiso)):
+        hv, hb = build_hvac(NREL_WEEK, 6)
+        got = _pct_all(evaluate(hv, carbon, hb, capacity_kw=peak, method="floored"))
+        exp = ANCHOR_HVAC_F6_CAPPED[grid]
+        ok = abs(got - exp) <= 0.01
+        print(f"[{'PASS' if ok else 'FAIL'}] {grid} HVAC flex6 cap=peak floored: "
+              f"computed={got:.2f} expected={exp:.2f}")
+        if not ok:
+            failures.append(f"{grid} flex6 cap=peak {got:.2f} != {exp:.2f}")
+
+    # Anchor 3: uncapped HVAC flex sweep, ISO-NE (floor-independent invariants).
+    for flex, exp in ANCHOR_HVAC_UNCAPPED.items():
+        hv, hb = build_hvac(NREL_WEEK, flex)
+        got = _pct_all(evaluate(hv, isne, hb, capacity_kw=None, method="floored"))
+        ok = abs(got - exp) <= 0.01
+        print(f"[{'PASS' if ok else 'FAIL'}] ISO-NE HVAC uncapped flex{flex}: "
+              f"computed={got:.2f} expected={exp:.2f}")
+        if not ok:
+            failures.append(f"ISO-NE uncapped flex{flex} {got:.2f} != {exp:.2f}")
+
+    # Anchor 4: uncapped, exact optimal total == greedy total (greedy provably
+    # optimal when nothing binds). Exercises the schedule_optimal call site.
+    hv, hb = build_hvac(NREL_WEEK, 6)
+    e = evaluate(hv, isne, hb, capacity_kw=None, method="floored", arms=("optimal",))
+    diff = abs(e["total_gco2"] - e["arms"]["optimal"]["total_gco2"])
+    ok = diff < 3e-11
+    print(f"[{'PASS' if ok else 'FAIL'}] uncapped optimal==greedy total (flex6): "
+          f"|diff|={diff:.2e} threshold=3e-11")
+    if not ok:
+        failures.append(f"optimal!=greedy uncapped |diff|={diff:.2e}")
+
+    if failures:
+        raise SystemExit("ANCHOR CHECK FAILED: " + "; ".join(failures)
+                         + " -- refusing to proceed (wiring changed a paper number).")
+    print("=== ALL ANCHORS PASS ===\n")
+
+
 def main() -> None:
+    # Gate first: refuse to print anything if a load-bearing number moved.
+    check_anchors()
+
     # --- verification on the ORIGINAL 3-day window (check b: EV must be unchanged) ---
     print("=== VERIFICATION (3-day window, checks the fix did not move EV) ===")
     carbon3 = load_carbon(date(2019, 7, 13), date(2019, 7, 19))
@@ -202,6 +342,33 @@ def main() -> None:
         base = dict(ev_base)
         base.update(hvac_base)
         sweep_row(flex, evaluate(ev + hvac, carbon, base))
+
+    # Appendix D: greedy vs exact-optimal gap, HVAC-only ISO-NE, cap = peak,
+    # floored both arms. Gap concentrates where the cap binds.
+    peak = round(max(j.power_kw for j in build_hvac(NREL_WEEK, 0)[0]), 6)
+    print(f"\n=== Greedy vs optimal, HVAC ISO-NE, cap=peak={peak} kW (appendix D) ===")
+    print(f"{'flex':>4} {'greedy%':>8} {'optimal%':>9} {'gap_pp':>7}")
+    for flex in FLEX_SWEEP:
+        hvac, hvac_base = build_hvac(NREL_WEEK, flex)
+        e = evaluate(hvac, carbon, hvac_base, capacity_kw=peak, method="floored",
+                     arms=("optimal",))
+        gr = _pct_all(e)
+        op = e["arms"]["optimal"]["pct_all"]
+        print(f"{flex:>4} {gr:>7.2f}% {op:>8.2f}% {op - gr:>+6.3f}")
+
+    # Appendix E: preemptible vs non-preemptible OPTIMAL, EV only, both grids.
+    print("\n=== Preemptible vs non-preemptible optimal, EV only (appendix E) ===")
+    print(f"{'grid':>7} {'cap':>9} {'np%':>6} {'pre%':>6} {'benefit%':>9}")
+    for region, c in (("ISO-NE", carbon), ("CAISO", caiso)):
+        for cname, cap in (("uncapped", None), ("150kW", 150.0), ("9.6kW", 9.6)):
+            e = evaluate(ev, c, ev_base, capacity_kw=cap, method="floored",
+                         arms=("optimal", "preemptible"))
+            npd = e["arms"]["optimal"]["saved"]
+            prd = e["arms"]["preemptible"]["saved"]
+            npp = e["arms"]["optimal"]["pct_all"]
+            prp = e["arms"]["preemptible"]["pct_all"]
+            benefit = (prd - npd) / npd * 100.0 if npd > 1e-9 else 0.0
+            print(f"{region:>7} {cname:>9} {npp:>5.2f}% {prp:>5.2f}% {benefit:>+8.2f}%")
 
 
 if __name__ == "__main__":
