@@ -28,6 +28,7 @@ are geographically mismatched; this is a methods demonstration, not a deployment
 from __future__ import annotations
 
 import json
+import statistics
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -52,6 +53,51 @@ EV_WEEK = Path("data/raw/acn/caltech_2019-07-14_2019-07-20.json")
 FLEX_SWEEP = (0, 1, 2, 4, 6)
 REDATE = pd.Timedelta(days=364)  # 52 weeks: preserves season and weekday
 
+# Capacity cap definition: k x MEDIAN active load, swept.
+#
+# The cap is a SHIFTING limit (Option A), so what decides whether it binds is how
+# many typical blocks fit under it -- NOT the building's service rating. Defining
+# the cap as k x median makes that stacking headroom exactly k, which stays
+# comparable across buildings whose peaks have different physical causes.
+# Observed peak is NOT a portable cap: on the AL week the peak is a summer
+# cooling hour on a flat profile and sits only 2.66x its own median (so it
+# binds), whereas the MA heat-pump buildings peak in single January hours that
+# are ~85-89% electric-resistance backup and sit 15.8-25.2x above their own
+# median, where a cap at the peak is effectively non-binding. Peak is therefore
+# retained only as a labeled non-binding endpoint of the sweep.
+#
+# Reconciliation with the existing AL numbers: the old cap (observed peak,
+# 2.761 kW) is 2.66x the AL week's median active load, so the working cap sits in
+# the same regime; 2.7x median (2.7999 kW) reproduces the flex-6 ISO-NE result
+# exactly (7.220531%, saved 4866.4831 gCO2 -- identical to cap=peak).
+CAP_SWEEP_K = (0.5, 1.0, 2.0, 3.0, 4.0, 6.0)
+WORKING_CAP_K = 3.0
+# k=0.5 and k=1 are DEGENERATE, not data: cap = 1x median means half the blocks
+# exceed the cap on their own (that is what a median is), so those cells measure
+# forced fallback, not scheduling. Report k=2..6 only.
+CAP_SWEEP_K_REPORTED = (2.0, 3.0, 4.0, 6.0)
+
+# --- MA full-year heat-pump buildings (the in-scope workload) -------------------
+# 486202 is the headline; 286081 / 274807 are sensitivity arms. All three are
+# ResStock amy2018 (real 2018 weather), full year, US Eastern standard time.
+MA_HEADLINE = Path("data/raw/nrel/bldg486202_MA_year.parquet")
+MA_SENSITIVITY = (
+    Path("data/raw/nrel/bldg286081_MA_year.parquet"),
+    Path("data/raw/nrel/bldg274807_MA_year.parquet"),
+)
+MA_UTC_OFFSET = -5  # US Eastern Standard, no DST (ResStock convention)
+
+# 2018 weather -> 2019 carbon, full year. +365d, NOT the week's +364d.
+# 2018 and 2019 are both non-leap (365 days), so +365d is an exact day-for-day
+# bijection of the whole year: Jan 1 -> Jan 1, Dec 31 -> Dec 31, nothing dropped
+# or duplicated. The week's +364d preserved WEEKDAY instead, which is the right
+# trade for a 7-day window but breaks over a year: it maps 2018-01-01 onto
+# 2018-12-31, leaving 2019-12-31 uncovered and spilling a day back into 2018.
+# Justified empirically (see the re-date analysis): for both the carbon signal and
+# the HVAC load, the seasonal/date component dwarfs the weekday/weekend component,
+# so preserving the DATE is worth more than preserving the weekday.
+MA_REDATE = pd.Timedelta(days=365)
+
 
 def load_carbon(start: date, end: date, region: str = "ISO-NE") -> pd.Series:
     """Real EIA carbon intensity for a region. Raise and stop if it fell back to synthetic."""
@@ -75,11 +121,48 @@ def build_ev(path: Path) -> tuple[list[Job], dict[str, pd.Timestamp]]:
     return jobs, baseline
 
 
-def build_hvac(nrel_path: Path, flex_hours: int) -> tuple[list[Job], dict[str, pd.Timestamp]]:
-    """HVAC jobs re-dated +364d; do-nothing baseline = the observed run hour."""
+def build_hvac(
+    nrel_path: Path,
+    flex_hours: int,
+    *,
+    redate: pd.Timedelta = REDATE,
+    utc_offset_hours: int = -6,
+) -> tuple[list[Job], dict[str, pd.Timestamp]]:
+    """HVAC jobs re-dated onto the carbon year; baseline = the observed run hour.
+
+    Defaults reproduce the AL week exactly (+364d, US Central) so check_anchors()
+    keeps gating the original regression numbers. The MA full-year buildings pass
+    redate=MA_REDATE (+365d) and utc_offset_hours=MA_UTC_OFFSET (US Eastern);
+    see MA_REDATE for why a full year needs a different rule than the week did.
+    """
     df = pd.read_parquet(nrel_path).copy()
-    df["timestamp"] = df["timestamp"] + REDATE
-    return nrel_to_jobs(df, utc_offset_hours=-6, flex_hours=flex_hours)  # (jobs, run_hours)
+    df["timestamp"] = df["timestamp"] + redate
+    return nrel_to_jobs(df, utc_offset_hours=utc_offset_hours, flex_hours=flex_hours)
+
+
+def median_active_kw(jobs: list[Job]) -> float:
+    """Median power of the emitted hourly blocks, i.e. the median ACTIVE load.
+
+    nrel_to_jobs emits one block per hour whose HVAC energy clears min_kwh, and
+    sets power_kw to that hour's kWh, so a block's power IS that hour's load and
+    this is the median over active hours (idle hours are not blocks at all).
+    """
+    if not jobs:
+        return 0.0
+    return float(statistics.median(j.power_kw for j in jobs))
+
+
+def cap_grid(jobs: list[Job]) -> list[tuple[str, float]]:
+    """Cap sweep for a job pool: k x median active load, plus the peak endpoint.
+
+    Returns (label, cap_kw) pairs in sweep order. The final entry is the observed
+    peak, labeled as the non-binding endpoint: it is reported for continuity with
+    the earlier AL-week numbers, not as a working cap (see CAP_SWEEP_K).
+    """
+    med = median_active_kw(jobs)
+    grid = [(f"{k:g}x med", round(k * med, 6)) for k in CAP_SWEEP_K]
+    grid.append(("peak (non-binding)", round(max(j.power_kw for j in jobs), 6)))
+    return grid
 
 
 def _classify_unplaced(job: Job, carbon: pd.Series) -> str:
@@ -343,14 +426,32 @@ def main() -> None:
         base.update(hvac_base)
         sweep_row(flex, evaluate(ev + hvac, carbon, base))
 
-    # Appendix D: greedy vs exact-optimal gap, HVAC-only ISO-NE, cap = peak,
-    # floored both arms. Gap concentrates where the cap binds.
-    peak = round(max(j.power_kw for j in build_hvac(NREL_WEEK, 0)[0]), 6)
-    print(f"\n=== Greedy vs optimal, HVAC ISO-NE, cap=peak={peak} kW (appendix D) ===")
+    # Capacity sweep: cap = k x median active load, greedy arm, floored.
+    # The cap is a shifting limit, so k IS the stacking headroom (see CAP_SWEEP_K).
+    base_jobs = build_hvac(NREL_WEEK, 0)[0]
+    med = median_active_kw(base_jobs)
+    grid = cap_grid(base_jobs)
+    print(f"\n=== Capacity sweep, HVAC ISO-NE, cap = k x median active load "
+          f"(median={med:.3f} kW) ===")
+    print("     " + " ".join(f"{lbl:>19}" for lbl, _ in grid))
+    print("     " + " ".join(f"{cap:>18.3f}k" for _, cap in grid))
+    for flex in FLEX_SWEEP:
+        hvac, hvac_base = build_hvac(NREL_WEEK, flex)
+        cells = []
+        for _, cap in grid:
+            e = evaluate(hvac, carbon, hvac_base, capacity_kw=cap, method="floored")
+            cells.append(f"{_pct_all(e):>18.2f}%")
+        print(f"f={flex:<3} " + " ".join(cells))
+
+    # Appendix D: greedy vs exact-optimal gap at the WORKING cap, floored both
+    # arms. Gap concentrates where the cap binds.
+    work_cap = round(WORKING_CAP_K * med, 6)
+    print(f"\n=== Greedy vs optimal, HVAC ISO-NE, working cap = {WORKING_CAP_K:g}x median "
+          f"= {work_cap} kW (appendix D) ===")
     print(f"{'flex':>4} {'greedy%':>8} {'optimal%':>9} {'gap_pp':>7}")
     for flex in FLEX_SWEEP:
         hvac, hvac_base = build_hvac(NREL_WEEK, flex)
-        e = evaluate(hvac, carbon, hvac_base, capacity_kw=peak, method="floored",
+        e = evaluate(hvac, carbon, hvac_base, capacity_kw=work_cap, method="floored",
                      arms=("optimal",))
         gr = _pct_all(e)
         op = e["arms"]["optimal"]["pct_all"]
