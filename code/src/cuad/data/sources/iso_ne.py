@@ -51,7 +51,12 @@ def fetch_iso_ne_load(
             "to pull real load data (synthetic fallback has been removed)."
         )
 
+    from requests.adapters import HTTPAdapter
+    from urllib3.util.retry import Retry
+
     session = requests.Session()
+    retries = Retry(total=5, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
+    session.mount("https://", HTTPAdapter(max_retries=retries))
     session.auth = (username, password)
     base = "https://webservices.iso-ne.com/api/v1.1"
     rows: list[dict] = []
@@ -59,6 +64,8 @@ def fetch_iso_ne_load(
     day = start
     while day <= end:
         day_str = day.strftime("%Y%m%d")
+        print(f"\rDownloading ISO-NE load data... {day_str} / {end.strftime('%Y%m%d')}", end="", flush=True)
+        
         url = f"{base}/hourlysysload/day/{day_str}"
         resp = session.get(url, headers={"Accept": "application/json"}, timeout=30)
         if resp.status_code == 200:
@@ -74,11 +81,14 @@ def fetch_iso_ne_load(
         day += timedelta(days=1)
 
     if not rows:
+        print()  # Reset terminal cursor
         raise RuntimeError(
             f"ISO-NE API returned no load data for {start}..{end}. "
             f"Check credentials, date range, and the endpoint. "
             f"Failed days (day:status): {failures or 'none'}."
         )
+
+    print()  # Reset terminal cursor on success
 
     df = pd.DataFrame(rows)
     df = _normalize_load_df(df)
