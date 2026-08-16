@@ -11,11 +11,11 @@
 #$ -o scc/logs/cuad_$JOB_ID.log
 
 # ----- Resources -------------------------------------------------------------
-#$ -P ds598          # <-- CHANGE to your SCC project name
+#$ -P llm-plastsurg  # <-- CHANGE to your SCC project name
 #$ -l gpus=1         # 1 GPU (V100 or A100 depending on availability)
 #$ -l gpu_c=7.0      # Minimum compute capability (7.0 = V100, 8.0 = A100)
 #$ -pe omp 8         # 8 CPU cores to feed the GPU
-#$ -l h_rt=04:00:00  # 4-hour hard wall time (full benchmark needs ~2-3h)
+#$ -l h_rt=12:00:00  # 12-hour hard wall time (Prophet baseline takes a long time)
 #$ -l mem_per_core=8G
 
 # ----- Email notifications (optional) ----------------------------------------
@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-PROJECT_DIR="$HOME/energy-load-forecasting"  # <-- adjust if cloned elsewhere
+PROJECT_DIR="/projectnb/llm-plastsurg/kms-energy"  # <-- adjusted for your new SCC directory
 CODE_DIR="$PROJECT_DIR/code"
 LOG_DIR="$PROJECT_DIR/scc/logs"
 mkdir -p "$LOG_DIR"
@@ -42,8 +42,8 @@ echo "  GPU      : $CUDA_VISIBLE_DEVICES"
 echo "============================================"
 
 # Load modules
-module load python3/3.13.8
-module load cuda/12.0
+module load python3/3.10
+module load cuda/12.2
 
 # Activate virtual environment (create on first run if missing)
 VENV="$CODE_DIR/.venv"
@@ -69,6 +69,9 @@ echo "[config] Loaded SCC environment."
 # =============================================================================
 # Pipeline Execution
 # =============================================================================
+
+# Force Python to stream output immediately so tail -f shows live progress
+export PYTHONUNBUFFERED=1
 
 cd "$CODE_DIR"
 
@@ -101,6 +104,12 @@ echo ""
 echo "--- Step 5: ablation ---"
 python main.py eval --ablation
 echo "[done] eval --ablation"
+
+# Step 6: Carbon-Aware Scheduler (Phase B)
+echo ""
+echo "--- Step 6: carbon scheduler ---"
+python carbon_sim.py
+echo "[done] carbon_sim"
 
 echo ""
 echo "============================================"
