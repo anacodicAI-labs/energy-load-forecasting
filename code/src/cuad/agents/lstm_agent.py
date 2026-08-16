@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import time
 
 import numpy as np
@@ -12,10 +13,11 @@ from cuad.data.schemas import AgentOutput
 class _TorchLSTM:
     """Minimal LSTM forecaster; uses PyTorch when available."""
 
-    def __init__(self, lookback: int = 168, hidden: int = 64, epochs: int = 30) -> None:
+    def __init__(self, lookback: int = 168, hidden: int = 64, epochs: int = 30, patience: int = 5) -> None:
         self.lookback = lookback
         self.hidden = hidden
         self.epochs = epochs
+        self.patience = patience
         self.model = None
         self.device = "cpu"
         self._torch = None
@@ -50,22 +52,65 @@ class _TorchLSTM:
                 out, _ = self.lstm(x)
                 return self.head(out[:, -1, :])
 
-        self.model = Net(self.hidden)
+        # Move to GPU if available
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.model = Net(self.hidden).to(self.device)
         opt = torch.optim.Adam(self.model.parameters(), lr=1e-3)
         loss_fn = nn.MSELoss()
         xs, ys = [], []
         for i in range(self.lookback, len(y_scaled)):
             xs.append(y_scaled[i - self.lookback : i])
             ys.append(y_scaled[i])
-        x_t = torch.tensor(np.array(xs)[:, :, None], dtype=torch.float32)
-        y_t = torch.tensor(np.array(ys), dtype=torch.float32)
+        x_t = torch.tensor(np.array(xs)[:, :, None], dtype=torch.float32).to(self.device)
+        y_t = torch.tensor(np.array(ys), dtype=torch.float32).to(self.device)
+
+        # tqdm progress bar with live loss + early stopping
+        try:
+            from tqdm import tqdm
+            epoch_iter = tqdm(range(self.epochs), desc="[lstm] training", unit="epoch",
+                              file=sys.stdout, dynamic_ncols=True, leave=True)
+        except ImportError:
+            epoch_iter = range(self.epochs)
+
+        best_loss = float("inf")
+        patience_count = 0
+        best_state = None
+        batch_size = 256  # mini-batches to avoid CUDA OOM on large sequence sets
         self.model.train()
-        for _ in range(self.epochs):
-            opt.zero_grad()
-            pred = self.model(x_t).squeeze(-1)
-            loss = loss_fn(pred, y_t)
-            loss.backward()
-            opt.step()
+        for epoch in epoch_iter:
+            # Shuffle indices each epoch for better generalisation
+            perm = torch.randperm(len(x_t), device=self.device)
+            epoch_loss = 0.0
+            n_batches = 0
+            for start in range(0, len(x_t), batch_size):
+                idx = perm[start:start + batch_size]
+                bx, by = x_t[idx], y_t[idx]
+                opt.zero_grad()
+                pred = self.model(bx).squeeze(-1)
+                loss = loss_fn(pred, by)
+                loss.backward()
+                opt.step()
+                epoch_loss += loss.item()
+                n_batches += 1
+            loss_val = epoch_loss / max(n_batches, 1)
+            # Update tqdm bar with live loss
+            if hasattr(epoch_iter, "set_postfix"):
+                epoch_iter.set_postfix(loss=f"{loss_val:.5f}")
+            # Early stopping
+            if loss_val < best_loss - 1e-6:
+                best_loss = loss_val
+                best_state = {k: v.clone() for k, v in self.model.state_dict().items()}
+                patience_count = 0
+            else:
+                patience_count += 1
+            if patience_count >= self.patience:
+                print(f"\n[lstm] Early stopping at epoch {epoch+1}/{self.epochs} (best loss={best_loss:.5f})",
+                      flush=True)
+                break
+
+        # Restore best weights
+        if best_state is not None:
+            self.model.load_state_dict(best_state)
         self.model.eval()
         self._last_window = y_scaled[-self.lookback :]
 
@@ -80,7 +125,7 @@ class _TorchLSTM:
             window = np.array(self._last_window, dtype=np.float32)
         preds: list[float] = []
         for _ in range(horizon):
-            x = torch.tensor(window[-self.lookback :, None][None, ...], dtype=torch.float32)
+            x = torch.tensor(window[-self.lookback :, None][None, ...], dtype=torch.float32).to(self.device)
             with torch.no_grad():
                 nxt = float(self.model(x).item())
             preds.append(nxt)
@@ -91,14 +136,14 @@ class _TorchLSTM:
 class LSTMAgent(BaseAgent):
     name = "lstm"
 
-    def __init__(self, lookback: int = 168, epochs: int = 30) -> None:
+    def __init__(self, lookback: int = 168, epochs: int = 100) -> None:
         self.lookback = lookback
         self.history: pd.Series | None = None
-        self._net = _TorchLSTM(lookback=lookback, epochs=epochs)
+        self._net = _TorchLSTM(lookback=lookback, epochs=epochs, patience=10)
 
     def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> LSTMAgent:
         lookback = int(cfg.hyperparams.get("lookback", self.lookback))
-        epochs = int(cfg.hyperparams.get("epochs", 30))
+        epochs = int(cfg.hyperparams.get("epochs", 100))
         if lookback != self.lookback or epochs != self._net.epochs:
             self.lookback = lookback
             self._net = _TorchLSTM(lookback=lookback, epochs=epochs)

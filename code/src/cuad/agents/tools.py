@@ -45,10 +45,16 @@ def _fit_predict_one(
     t0 = time.perf_counter()
     cfg = AgentConfig(horizon=horizon, hyperparams=hp)
     cols = [c for c in FEATURE_COLS if c in features.columns]
+    print(f"[agent] {agent_name:20s} → fitting on {len(train_df)} rows ...", flush=True)
     try:
         agent.fit(train_df[cols + ["load_mw"]].dropna(), train_df["load_mw"].dropna(), cfg)
-        return agent.predict(features[cols].dropna(), horizon)
+        result = agent.predict(features[cols].dropna(), horizon)
+        elapsed = time.perf_counter() - t0
+        print(f"[agent] {agent_name:20s} ✓ done  ({elapsed:.1f}s)", flush=True)
+        return result
     except Exception as exc:
+        elapsed = time.perf_counter() - t0
+        print(f"[agent] {agent_name:20s} ✗ ERROR ({elapsed:.1f}s): {exc}", flush=True)
         fallback = float(train_df["load_mw"].iloc[-1])
         return AgentOutput(
             agent=agent_name,
@@ -84,6 +90,8 @@ def run_panel(
         panel = build_panel()
         names = [a.name for a in panel]
 
+    print(f"\n[panel] Running {len(names)} agents: {names}", flush=True)
+
     if parallel and len(names) > 1:
         outputs: list[AgentOutput | None] = [None] * len(names)
         with ThreadPoolExecutor(max_workers=len(names)) as pool:
@@ -99,4 +107,5 @@ def run_panel(
     ok = [o for o in outputs if "error" not in o.meta]
     if len(ok) < 2:
         raise RuntimeError(f"Panel needs ≥2 agents; only {len(ok)} succeeded")
+    print(f"\n[panel] All {len(outputs)} agents complete. {len(ok)} succeeded.", flush=True)
     return outputs
