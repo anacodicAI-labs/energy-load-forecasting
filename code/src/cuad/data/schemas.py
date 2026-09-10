@@ -19,6 +19,7 @@ class FeatureRow(BaseModel):
     wind_ms: float | None = None
     humidity: float | None = None
     precip: float | None = None
+    solar_wm2: float | None = None  # global horizontal irradiance, W/m^2
     hour: int
     dow: int
     month: int
