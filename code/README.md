@@ -219,7 +219,7 @@ Features are built in [`feature_builder.py`](src/cuad/data/feature_builder.py) f
 | **Load lags** | `load_lag_1`, `load_lag_2`, `load_lag_6`, `load_lag_12`, `load_lag_24`, `load_lag_48`, `load_lag_168` |
 | **Rolling stats** | `load_roll_mean_24`, `load_roll_std_24`, `load_roll_mean_168`, `load_roll_max_24`, `load_roll_min_24` |
 | **Load gradients** | `load_diff_1` (1 h Δ), `load_diff_24` (24 h Δ) |
-| **Weather** | `temp_c`, `wind_ms`, `humidity`, `precip` |
+| **Weather** | `temp_c`, `wind_ms`, `humidity`, `precip`, `solar_wm2` |
 | **Degree days** | `hdd` (heating), `cdd` (cooling) |
 | **Calendar** | `hour`, `dow`, `month`, `is_holiday`, `is_weekend` |
 | **Fourier time** | `sin_hour`, `cos_hour`, `sin_dow`, `cos_dow`, `sin_month`, `cos_month` |
@@ -227,6 +227,26 @@ Features are built in [`feature_builder.py`](src/cuad/data/feature_builder.py) f
 | **Event flag** | `holiday`, `heatwave` (temp ≥ 95th pct), `storm` (precip > 5 mm), `normal` |
 
 Data splits: **70% train / 15% calibration / 15% test** (configurable). Splits are strictly temporal (no shuffling).
+
+### Weather provenance
+
+All weather comes from the **Open-Meteo historical archive** (`archive-api.open-meteo.com/v1/archive`) — free, no API key — cached to `data/raw/weather/`:
+
+| Column | Open-Meteo variable | Unit |
+|---|---|---|
+| `temp_c` | `temperature_2m` | °C |
+| `humidity` | `relative_humidity_2m` | % |
+| `wind_ms` | `wind_speed_10m` | **km/h — see caveat** |
+| `precip` | `precipitation` | mm |
+| `solar_wm2` | `shortwave_radiation` | W/m² (GHI, preceding-hour mean; 0 overnight) |
+
+Three caveats worth knowing:
+
+- **`wind_ms` is km/h, not m/s.** Open-Meteo defaults `wind_speed_10m` to km/h and the call does not pass `windspeed_unit=ms`. Scale-invariant models are unaffected, but the column name and any physical reading of its coefficient are off by 3.6×.
+- **Coordinates are hardcoded to Boston** (42.3601, -71.0589). `fetch_weather` does not forward lat/lon, so `PANELCAST_DATA_WEATHER_STATION` has no effect on the Open-Meteo path — non-ISO-NE regions are trained against Boston weather.
+- **The `noaa_isd` provider is degraded**: it has no `solar_wm2` (ISD does not report irradiance) and synthesises `humidity=50.0` / `wind_ms=3.0` as constants. Use `open_meteo` unless you have a reason not to.
+
+A feature table built before `solar_wm2` existed stays usable — every consumer selects `[c for c in FEATURE_COLS if c in X.columns]`, so the column is skipped rather than fatal. Re-run `python main.py build-data` to pick it up (a cached weather CSV without the column is detected and refetched automatically).
 
 ---
 
