@@ -25,8 +25,67 @@ def rmse(y_true: list[float], y_hat: list[float]) -> float:
     return float(np.sqrt(np.mean((yt - yp) ** 2)))
 
 
-def point_metrics(y_true: list[float], y_hat: list[float]) -> dict[str, float]:
-    return {"MAPE": mape(y_true, y_hat), "RMSE": rmse(y_true, y_hat), "MAE": mae(y_true, y_hat)}
+def r2(y_true: list[float], y_hat: list[float]) -> float:
+    """Coefficient of determination, R^2 = 1 - SS_res / SS_tot.
+
+    SS_tot is taken about the mean of ``y_true`` over the evaluated sample, so
+    on a rolling-origin evaluation this is R^2 against the mean of the whole
+    concatenated test set, not a per-origin mean.
+
+    Returns NaN when ``y_true`` is constant (SS_tot == 0), where R^2 is
+    undefined, rather than silently reporting 0.0 or 1.0.
+    """
+    yt, yp = np.array(y_true, dtype=float), np.array(y_hat, dtype=float)
+    ss_res = float(np.sum((yt - yp) ** 2))
+    ss_tot = float(np.sum((yt - yt.mean()) ** 2))
+    if ss_tot == 0.0:
+        return float("nan")
+    return float(1.0 - ss_res / ss_tot)
+
+
+def adjusted_r2(y_true: list[float], y_hat: list[float], n_features: int) -> float:
+    """Adjusted R^2 = 1 - (1 - R^2) * (n - 1) / (n - p - 1).
+
+    ``n_features`` (p) is the number of EXOGENOUS predictors the method consumed
+    — the weather/calendar/lag columns in FEATURE_COLS — not its count of fitted
+    parameters. Univariate baselines (seasonal-naive, ETS, Prophet, SARIMA,
+    N-BEATS) fit on the load series alone and so pass p = 0, for which adjusted
+    R^2 reduces to R^2 by definition. SARIMA's AR/MA coefficients and Prophet's
+    Fourier terms are deliberately NOT counted: mixing fitted parameters with
+    exogenous regressors across methods would make the penalties incomparable.
+
+    Returns NaN when R^2 is undefined, or when n - p - 1 <= 0 (the sample is too
+    small to support that many predictors — the adjustment has no meaning there).
+    """
+    if n_features < 0:
+        raise ValueError(f"n_features must be non-negative; got {n_features}")
+    base = r2(y_true, y_hat)
+    dof = len(y_true) - n_features - 1
+    if np.isnan(base) or dof <= 0:
+        return float("nan")
+    return float(1.0 - (1.0 - base) * (len(y_true) - 1) / dof)
+
+
+def point_metrics(
+    y_true: list[float],
+    y_hat: list[float],
+    *,
+    n_features: int | None = None,
+) -> dict[str, float]:
+    """MAPE / RMSE / MAE / R2, plus Adj_R2 when a predictor count is supplied.
+
+    ``n_features`` is optional because adjusted R^2 needs a predictor count that
+    only the caller knows (see ``adjusted_r2``); omit it and the key is absent.
+    """
+    out = {
+        "MAPE": mape(y_true, y_hat),
+        "RMSE": rmse(y_true, y_hat),
+        "MAE": mae(y_true, y_hat),
+        "R2": r2(y_true, y_hat),
+    }
+    if n_features is not None:
+        out["Adj_R2"] = adjusted_r2(y_true, y_hat, n_features)
+    return out
 
 
 def coverage(y_true: list[float], lo: list[float], hi: list[float]) -> float:
