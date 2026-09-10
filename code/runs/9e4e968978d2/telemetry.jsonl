@@ -1,3 +1,0 @@
-{"stage": "r1_ingest", "ts": "2026-06-07T21:51:04.915729+00:00", "detail": "rows=8616", "duration_ms": 621.5523749997374}
-{"stage": "r2_panel", "ts": "2026-06-07T22:38:05.573840+00:00", "detail": "agents=2", "duration_ms": 927390.2178750031, "cost_usd": 0.0}
-{"stage": "r3_aggregate", "ts": "2026-06-07T22:38:05.846525+00:00", "detail": "horizon=6", "duration_ms": 22.930958999495488}
