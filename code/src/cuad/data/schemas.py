@@ -85,6 +85,10 @@ class CVFoldMetrics(BaseModel):
     MAPE: float
     RMSE: float
     MAE: float
+    # None when undefined: a fold whose validation targets are constant has no
+    # R^2, and Adj_R2 additionally needs n_samples > n_predictors + 1.
+    R2: float | None = None
+    Adj_R2: float | None = None
 
 
 class CVResult(BaseModel):

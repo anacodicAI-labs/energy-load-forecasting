@@ -44,6 +44,15 @@ AGENT_FAMILIES: dict[str, str] = {
     "nbeats": "neural",
 }
 
+# Agents whose fit() consumes the exogenous FEATURE_COLS (weather, calendar,
+# lags). Every other agent is univariate: it ignores X and fits on the load
+# series alone, so it has zero exogenous predictors. This is the single source
+# of truth for the p in adjusted R^2 (see eval.metrics.adjusted_r2); keep it in
+# sync when an agent changes what it fits on.
+EXOGENOUS_FEATURE_AGENTS: frozenset[str] = frozenset(
+    {"ridge", "lightgbm", "xgboost", "quantile"}
+)
+
 
 def load_best_params(path: Path | str | None = None) -> dict[str, dict[str, Any]]:
     s = get_settings()
