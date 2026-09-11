@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -16,10 +17,7 @@ NOAA_STATIONS: dict[str, str] = {
     "CHI": "72530094846",
 }
 
-# Columns every weather frame is expected to carry. A cached CSV missing any of
-# these predates a schema change (e.g. the addition of solar_wm2) and is
-# refetched rather than served stale — otherwise adding a variable would be a
-# silent no-op for anyone with a warm cache.
+# Columns every weather frame is expected to carry.
 WEATHER_COLUMNS: tuple[str, ...] = (
     "timestamp",
     "temp_c",
@@ -29,9 +27,41 @@ WEATHER_COLUMNS: tuple[str, ...] = (
     "solar_wm2",
 )
 
+# Bump whenever the meaning of a cached column changes. A cache stamped with an
+# older version is refetched, not served.
+#   v1  temp_c/humidity/wind_ms/precip, wind in km/h despite the name.
+#   v2  + solar_wm2; wind_ms actually m/s (wind_speed_unit=ms now requested).
+# A UNIT change is invisible to a column check — the header is identical either
+# way — so the version stamp, not the column list, is what invalidates a v1
+# cache. Un-stamped files are treated as v1.
+WEATHER_SCHEMA_VERSION = 2
 
-def _is_current_schema(df: pd.DataFrame) -> bool:
-    return set(WEATHER_COLUMNS).issubset(df.columns)
+
+def _meta_path(cache: Path) -> Path:
+    """Sidecar recording the schema version a cached CSV was written under."""
+    return cache.with_suffix(cache.suffix + ".meta.json")
+
+
+def _write_schema(cache: Path, version: int = WEATHER_SCHEMA_VERSION) -> None:
+    _meta_path(cache).write_text(json.dumps({"schema_version": version}))
+
+
+def _read_schema(cache: Path) -> int:
+    """Recorded version, or 1 for a legacy cache with no sidecar."""
+    meta = _meta_path(cache)
+    if not meta.is_file():
+        return 1
+    try:
+        return int(json.loads(meta.read_text()).get("schema_version", 1))
+    except (ValueError, OSError, TypeError):
+        return 1
+
+
+def _is_current_schema(df: pd.DataFrame, cache: Path) -> bool:
+    return (
+        _read_schema(cache) >= WEATHER_SCHEMA_VERSION
+        and set(WEATHER_COLUMNS).issubset(df.columns)
+    )
 
 
 def fetch_open_meteo(
@@ -46,14 +76,17 @@ def fetch_open_meteo(
 ) -> pd.DataFrame:
     """Hourly weather from the Open-Meteo historical archive (free, no API key).
 
-    Returns WEATHER_COLUMNS. ``solar_wm2`` is ``shortwave_radiation`` — global
-    horizontal irradiance, the preceding-hour mean in W/m², 0 overnight.
+    Returns WEATHER_COLUMNS:
+      temp_c     temperature_2m,        °C
+      humidity   relative_humidity_2m,  %
+      wind_ms    wind_speed_10m,        m/s
+      precip     precipitation,         mm
+      solar_wm2  shortwave_radiation,   W/m² (GHI, preceding-hour mean, 0 at night)
 
-    Note ``wind_ms``: Open-Meteo defaults wind_speed_10m to km/h, and this call
-    does not override the unit, so despite the name that column is km/h. Left
-    as-is deliberately — changing it would invalidate every cached CSV and all
-    published results. Scale-invariant models are unaffected; only the physical
-    interpretation of the column is.
+    ``wind_speed_unit=ms`` is REQUIRED, not optional: Open-Meteo's default for
+    wind_speed_10m is km/h (the response's own hourly_units says so), which made
+    the column 3.6x its labelled value. Do not drop that parameter — the column
+    name would silently start lying again.
     """
     cache = None
     stale: pd.DataFrame | None = None
@@ -62,10 +95,10 @@ def fetch_open_meteo(
         cached = load_cached_csv(cache)
         if cached is not None and not cached.empty:
             cached["timestamp"] = pd.to_datetime(cached["timestamp"], utc=True)
-            if _is_current_schema(cached):
+            if _is_current_schema(cached, cache):
                 return cached
-            # Old-schema cache: try to refetch, but keep it as a fallback so an
-            # offline run degrades to real-but-incomplete data instead of
+            # Older schema: refetch, but keep this as an offline fallback so a
+            # failed refetch degrades to real-but-outdated data instead of
             # overwriting real observations with synthetic ones.
             stale = cached
 
@@ -76,6 +109,7 @@ def fetch_open_meteo(
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
         "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,shortwave_radiation",
+        "wind_speed_unit": "ms",
         "timezone": "UTC",
     }
     try:
@@ -94,14 +128,17 @@ def fetch_open_meteo(
         )
         if cache is not None:
             save_cached_csv(df, cache)
+            _write_schema(cache)
         return df
     except Exception:
         if stale is not None:
-            return stale  # real data without solar beats fabricated data with it
+            # NOTE: v1 data — no solar, and wind_ms is km/h. Real but outdated.
+            return stale
         if use_synthetic_if_missing and load_index is not None:
             df = generate_synthetic_weather(load_index)
             if cache is not None:
                 save_cached_csv(df, cache)
+                _write_schema(cache)
             return df
         raise
 

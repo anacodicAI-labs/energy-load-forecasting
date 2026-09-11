@@ -236,17 +236,29 @@ All weather comes from the **Open-Meteo historical archive** (`archive-api.open-
 |---|---|---|
 | `temp_c` | `temperature_2m` | °C |
 | `humidity` | `relative_humidity_2m` | % |
-| `wind_ms` | `wind_speed_10m` | **km/h — see caveat** |
+| `wind_ms` | `wind_speed_10m` | m/s (`wind_speed_unit=ms`) |
 | `precip` | `precipitation` | mm |
 | `solar_wm2` | `shortwave_radiation` | W/m² (GHI, preceding-hour mean; 0 overnight) |
 
-Three caveats worth knowing:
+### Cache schema versions
 
-- **`wind_ms` is km/h, not m/s.** Open-Meteo defaults `wind_speed_10m` to km/h and the call does not pass `windspeed_unit=ms`. Scale-invariant models are unaffected, but the column name and any physical reading of its coefficient are off by 3.6×.
+Cached CSVs carry a `.meta.json` sidecar recording `WEATHER_SCHEMA_VERSION`. A cache stamped older than the current version is refetched rather than served, because a **unit** change is invisible to a column check — the CSV header is identical either way.
+
+| Version | Contents |
+|---|---|
+| v1 | `temp_c`, `humidity`, `wind_ms`, `precip` — **`wind_ms` was km/h despite the name** (Open-Meteo's default), i.e. 3.6× its labelled value |
+| v2 | adds `solar_wm2`; `wind_ms` is genuinely m/s |
+
+A v1 cache (no sidecar) is detected automatically and refetched on the next `python main.py build-data`. If that refetch fails — no network — the v1 data is returned as-is rather than being overwritten with synthetic data; it is real but outdated.
+
+> **If you have results generated before v2**, their wind feature was km/h. This does not change point accuracy (Ridge standardises, trees are scale-invariant), but any stated wind unit or interpretation of a wind coefficient in those results is wrong by 3.6× and should be regenerated.
+
+Two caveats that remain open:
+
 - **Coordinates are hardcoded to Boston** (42.3601, -71.0589). `fetch_weather` does not forward lat/lon, so `PANELCAST_DATA_WEATHER_STATION` has no effect on the Open-Meteo path — non-ISO-NE regions are trained against Boston weather.
 - **The `noaa_isd` provider is degraded**: it has no `solar_wm2` (ISD does not report irradiance) and synthesises `humidity=50.0` / `wind_ms=3.0` as constants. Use `open_meteo` unless you have a reason not to.
 
-A feature table built before `solar_wm2` existed stays usable — every consumer selects `[c for c in FEATURE_COLS if c in X.columns]`, so the column is skipped rather than fatal. Re-run `python main.py build-data` to pick it up (a cached weather CSV without the column is detected and refetched automatically).
+A feature table built before `solar_wm2` existed stays usable — every consumer selects `[c for c in FEATURE_COLS if c in X.columns]`, so the column is skipped rather than fatal. Re-run `python main.py build-data` to pick it up.
 
 ---
 

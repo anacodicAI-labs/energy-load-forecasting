@@ -185,3 +185,89 @@ def test_missing_solar_column_is_skipped_not_fatal():
     selected = [c for c in FEATURE_COLS if c in old_frame.columns]
     assert "solar_wm2" not in selected
     assert len(selected) == len(FEATURE_COLS) - 1
+
+
+# --- wind unit + schema versioning ----------------------------------------
+
+
+def test_requests_wind_speed_in_ms(tmp_path, monkeypatch):
+    """Open-Meteo defaults wind_speed_10m to km/h; the unit must be pinned.
+
+    Without this parameter the `wind_ms` column carries km/h — 3.6x its
+    labelled value — which no column check can detect.
+    """
+    seen: dict = {}
+
+    def fake_get(url, params=None, **kwargs):
+        seen.update(params)
+        return _FakeResp(_payload())
+
+    monkeypatch.setattr(weather_mod.requests, "get", fake_get)
+    _fetch(tmp_path)
+    assert seen.get("wind_speed_unit") == "ms"
+
+
+def test_fetch_stamps_schema_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        weather_mod.requests, "get", lambda *a, **k: _FakeResp(_payload())
+    )
+    _fetch(tmp_path)
+    assert weather_mod._read_schema(_cache_path(tmp_path)) == (
+        weather_mod.WEATHER_SCHEMA_VERSION
+    )
+
+
+def test_unstamped_cache_reads_as_v1(tmp_path):
+    """A legacy CSV with no sidecar must not be mistaken for current."""
+    _write_old_schema_cache(tmp_path)
+    assert weather_mod._read_schema(_cache_path(tmp_path)) == 1
+
+
+def test_corrupt_sidecar_degrades_to_v1(tmp_path):
+    _write_old_schema_cache(tmp_path)
+    weather_mod._meta_path(_cache_path(tmp_path)).write_text("not json{")
+    assert weather_mod._read_schema(_cache_path(tmp_path)) == 1
+
+
+def test_old_version_stamp_forces_refetch_even_with_all_columns(tmp_path, monkeypatch):
+    """The wind-unit case: right columns, wrong units.
+
+    A v1 cache that happens to carry every current column would pass a
+    columns-only check while still holding km/h wind. The version stamp is what
+    catches it.
+    """
+    path = _cache_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(_HOURS, utc=True),
+            "temp_c": [2.4, 2.1, 6.0],
+            "humidity": [58, 58, 44],
+            "wind_ms": [36.7, 41.8, 54.0],   # km/h values under an m/s name
+            "precip": [0.0, 0.0, 0.3],
+            "solar_wm2": [0.0, 0.0, 412.0],
+        }
+    ).to_csv(path, index=False)
+    weather_mod._write_schema(path, version=1)
+
+    calls = {"n": 0}
+
+    def fake_get(*a, **k):
+        calls["n"] += 1
+        return _FakeResp(_payload())
+
+    monkeypatch.setattr(weather_mod.requests, "get", fake_get)
+    df = _fetch(tmp_path)
+
+    assert calls["n"] == 1, "v1 cache with current columns must still refetch"
+    assert df["wind_ms"].tolist() == _payload()["hourly"]["wind_speed_10m"]
+    assert weather_mod._read_schema(path) == weather_mod.WEATHER_SCHEMA_VERSION
+
+
+def test_synthetic_wind_is_ms_scale():
+    """Synthetic wind must be on the same scale as the corrected real data."""
+    idx = pd.date_range("2024-01-01", periods=24 * 30, freq="h", tz="UTC")
+    w = generate_synthetic_weather(idx)["wind_ms"]
+    assert (w >= 0).all()
+    assert 2.0 < w.mean() < 9.0      # plausible mean surface wind in m/s
+    assert w.max() < 30.0            # a 30 m/s hourly mean would be a hurricane
