@@ -18,7 +18,7 @@ from cuad.uncertainty.conformal import (
     adaptive_conformal,
     StreamPoint,
 )
-from cuad.eval.metrics import mape, picp, pinaw, cwc, winkler
+from cuad.eval.metrics import mape, picp, pinaw, cwc, winkler, r2
 
 
 def run_agent_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[str, Any]:
@@ -68,9 +68,13 @@ def run_agent_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[str, A
         q = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha)
         iv = apply_interval(point, disp, q, alpha=s.alpha)
         
+        # R2 only, no Adj_R2: this study scores a single `horizon`-point window,
+        # so n < p + 1 against the ~32 FEATURE_COLS and the adjustment would be
+        # undefined for every variant. Use the benchmark table for adjusted R^2.
         results.append({
             "Variant": label,
             "MAPE": mape(y_true, point),
+            "R2": r2(y_true, point),
             "PICP": picp(y_true, iv.lo, iv.hi),
             "PINAW": pinaw(y_true, iv.lo, iv.hi),
             "CWC": cwc(y_true, iv.lo, iv.hi, alpha=s.alpha),

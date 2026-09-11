@@ -7,11 +7,21 @@ import numpy as np
 import pandas as pd
 
 from cuad.agents.base import FEATURE_COLS, AgentConfig
-from cuad.agents.registry import AGENT_CLASSES, create_agent, load_best_params
+from cuad.agents.registry import (
+    AGENT_CLASSES,
+    EXOGENOUS_FEATURE_AGENTS,
+    create_agent,
+    load_best_params,
+)
 from cuad.config.settings import Settings, get_settings
 from cuad.data.schemas import CVFold, CVFoldMetrics, CVResult, SplitSpec
 from cuad.data.splits import load_splits, slice_by_split
 from cuad.eval.metrics import point_metrics
+
+
+def _finite_or_none(value: float) -> float | None:
+    """NaN/inf -> None, so an undefined R^2 serialises as null, not `NaN`."""
+    return None if not np.isfinite(value) else float(value)
 
 
 def generate_folds(
@@ -95,13 +105,18 @@ def evaluate_fold(
     if not y_true:
         return CVFoldMetrics(fold_id=fold.fold_id, n_samples=0, MAPE=0.0, RMSE=0.0, MAE=0.0)
 
-    metrics = point_metrics(y_true, y_hat)
+    # Univariate agents ignore X entirely, so their exogenous predictor count is
+    # 0 regardless of how many FEATURE_COLS the frame carries.
+    n_predictors = len(cols) if agent_name in EXOGENOUS_FEATURE_AGENTS else 0
+    metrics = point_metrics(y_true, y_hat, n_features=n_predictors)
     return CVFoldMetrics(
         fold_id=fold.fold_id,
         n_samples=len(y_true),
         MAPE=metrics["MAPE"],
         RMSE=metrics["RMSE"],
         MAE=metrics["MAE"],
+        R2=_finite_or_none(metrics["R2"]),
+        Adj_R2=_finite_or_none(metrics["Adj_R2"]),
     )
 
 
@@ -114,6 +129,16 @@ def _aggregate_fold_metrics(folds: list[CVFoldMetrics]) -> dict[str, float]:
         vals = np.array([getattr(f, key) for f in scored], dtype=float)
         out[f"{key}_mean"] = float(vals.mean())
         out[f"{key}_std"] = float(vals.std()) if len(vals) > 1 else 0.0
+    # R2/Adj_R2 are optional per fold: average only the folds where they are
+    # defined, and omit the key entirely when no fold produced one.
+    for key in ("R2", "Adj_R2"):
+        defined = [getattr(f, key) for f in scored if getattr(f, key) is not None]
+        if not defined:
+            continue
+        vals = np.array(defined, dtype=float)
+        out[f"{key}_mean"] = float(vals.mean())
+        out[f"{key}_std"] = float(vals.std()) if len(vals) > 1 else 0.0
+        out[f"{key}_n_folds"] = float(len(vals))
     return out
 
 

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pandas as pd
 
+from cuad.agents.base import FEATURE_COLS
+from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
 from cuad.config.settings import get_settings
 from cuad.eval.baselines import run_baseline
 from cuad.eval.metrics import bootstrap_ci, mape
@@ -12,6 +15,40 @@ from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, cwc, energy_s
 from cuad.eval.results import write_results
 
 BASELINES = ("seasonal_naive", "sarima", "quantile", "lightgbm_only", "ets", "prophet", "nbeats", "constant_width", "cuad")
+
+# Which single agent each non-ensemble benchmark method runs, so the adjusted-R^2
+# predictor count can be looked up in EXOGENOUS_FEATURE_AGENTS. Methods absent
+# here are either ensembles (handled in _n_predictors) or univariate.
+_METHOD_AGENT: dict[str, str] = {
+    "lightgbm_only": "lightgbm",
+    "quantile": "quantile",
+    "sarima": "sarima",
+    "ets": "ets",
+    "prophet": "prophet",
+    "nbeats": "nbeats",
+}
+
+# Methods that run the whole configured panel rather than one agent.
+_ENSEMBLE_METHODS = frozenset({"cuad", "constant_width"})
+
+
+def _n_predictors(method: str, features: pd.DataFrame) -> int:
+    """Exogenous predictor count (p) for this method's adjusted R^2.
+
+    Counts the FEATURE_COLS actually present in the feature table when the
+    method consumes them, and 0 when it is univariate. For the ensemble methods
+    this is the UNION over panel members: if any member fits on the exogenous
+    columns the ensemble's forecast depends on all of them, so the union is the
+    honest count. See eval.metrics.adjusted_r2 for what p does and does not mean.
+    """
+    present = sum(1 for c in FEATURE_COLS if c in features.columns)
+    if present == 0:
+        return 0  # nothing exogenous to consume, whatever the method is
+    if method in _ENSEMBLE_METHODS:
+        panel = get_settings().panel_names()
+        return present if any(a in EXOGENOUS_FEATURE_AGENTS for a in panel) else 0
+    agent = _METHOD_AGENT.get(method)
+    return present if agent in EXOGENOUS_FEATURE_AGENTS else 0
 
 
 def evaluate(
@@ -31,12 +68,21 @@ def evaluate(
         raw = run_baseline(method, features, horizon)
     y_true = raw["y_true"]
     y_hat = raw["point"]
+    n_predictors = _n_predictors(method, features)
     row: dict = {
         "method": method,
         "horizon": horizon,
         "dataset": dataset,
-        **point_metrics(y_true, y_hat)
+        **point_metrics(y_true, y_hat, n_features=n_predictors),
+        "n_predictors": n_predictors,
     }
+    # R2 / Adj_R2 are NaN when undefined (constant truth, or too few samples for
+    # the predictor count). Null them so the results JSON stays strict-parseable
+    # and the renderers show "-" like every other unavailable metric.
+    for key in ("R2", "Adj_R2"):
+        value = row.get(key)
+        if isinstance(value, float) and not math.isfinite(value):
+            row[key] = None
     mape_lower, mape_upper = bootstrap_ci(
         mape,
         [y_true, y_hat],

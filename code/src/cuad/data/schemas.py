@@ -19,6 +19,7 @@ class FeatureRow(BaseModel):
     wind_ms: float | None = None
     humidity: float | None = None
     precip: float | None = None
+    solar_wm2: float | None = None  # global horizontal irradiance, W/m^2
     hour: int
     dow: int
     month: int
@@ -85,6 +86,10 @@ class CVFoldMetrics(BaseModel):
     MAPE: float
     RMSE: float
     MAE: float
+    # None when undefined: a fold whose validation targets are constant has no
+    # R^2, and Adj_R2 additionally needs n_samples > n_predictors + 1.
+    R2: float | None = None
+    Adj_R2: float | None = None
 
 
 class CVResult(BaseModel):
