@@ -27,6 +27,17 @@ def generate_synthetic_weather(index: pd.DatetimeIndex, seed: int = 42) -> pd.Da
     rng = np.random.default_rng(seed + 1)
     n = len(index)
     temp = 10 + 12 * np.sin(2 * np.pi * (index.dayofyear / 365)) + rng.normal(0, 2, n)
+
+    # Solar (global horizontal irradiance, W/m^2): a clear-sky diurnal bell that
+    # is exactly 0 overnight, scaled by season and knocked down by random cloud.
+    # Local clock hours, matching build_calendar's US/Eastern `hour` feature, so
+    # synthetic noon-peak solar lines up with the synthetic hour-of-day feature
+    # instead of landing 5 h off in UTC.
+    local = index.tz_convert("US/Eastern") if index.tz is not None else index
+    daylight = np.clip(np.sin(np.pi * (local.hour - 6) / 12.0), 0.0, None)
+    seasonal = 0.65 + 0.35 * np.sin(2 * np.pi * (index.dayofyear - 81) / 365.0)
+    cloud = np.clip(rng.normal(0.85, 0.2, n), 0.0, 1.0)
+
     return pd.DataFrame(
         {
             "timestamp": index,
@@ -34,6 +45,7 @@ def generate_synthetic_weather(index: pd.DatetimeIndex, seed: int = 42) -> pd.Da
             "wind_ms": np.clip(rng.normal(5, 2, n), 0, None),
             "humidity": np.clip(rng.normal(60, 15, n), 0, 100),
             "precip": np.clip(rng.exponential(0.05, n), 0, None),
+            "solar_wm2": 900.0 * daylight * seasonal * cloud,
         }
     )
 

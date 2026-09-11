@@ -23,6 +23,11 @@ FEATURE_COLS = [
     "wind_ms",
     "humidity",
     "precip",
+    # Global horizontal irradiance, W/m^2. Absent on the noaa_isd provider and
+    # from feature tables built before it was added; every consumer selects
+    # `[c for c in FEATURE_COLS if c in X.columns]`, so a missing column is
+    # skipped rather than fatal. Rebuild with `build-data` to pick it up.
+    "solar_wm2",
     "hour",
     "dow",
     "month",
