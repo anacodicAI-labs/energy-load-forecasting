@@ -12,8 +12,10 @@ from cuad.uncertainty.attribution import attribute
 from cuad.uncertainty.conformal import (
     StreamPoint,
     adaptive_conformal,
+    apply_constant_width,
     apply_interval,
     apply_two_sided,
+    fit_constant_width,
     fit_split_conformal,
     fit_two_sided,
 )
@@ -36,14 +38,19 @@ def r4_calibrate(state: ForecastState) -> ForecastState:
     fitted_panel = _train_panel_once(train_df, horizon)
     cal_points, cal_spreads, cal_y = _calibrate_panel(fitted_panel, cal_df, train_df, horizon)
 
-    if s.conformal_mode == "adaptive" and cal_points:
+    # PANELCAST_UNCERTAINTY_MODE: split (default) / constant / two_sided / aci ("adaptive" is an alias)
+    mode = s.conformal_mode.strip().lower()
+    if mode in ("aci", "adaptive") and cal_points:
         stream = [StreamPoint(p, sp, y) for p, sp, y in zip(cal_points, cal_spreads, cal_y)]
         # A trailing label-free point yields the q_hat after every label is used.
         stream.append(StreamPoint(point[0], disp[0]))
         intervals = list(adaptive_conformal(stream, s.alpha, s.aci_gamma))
         q_hat = intervals[-1].q_hat
         interval = apply_interval(point, disp, q_hat, alpha=s.alpha)
-    elif getattr(s, "two_sided_conformal", False):
+    elif mode == "constant" and cal_points:
+        q_hat = fit_constant_width(cal_points, cal_y, s.alpha)
+        interval = apply_constant_width(point, q_hat, alpha=s.alpha)
+    elif mode == "two_sided" or getattr(s, "two_sided_conformal", False):
         q_lo, q_hi = fit_two_sided(cal_points, cal_spreads, cal_y, s.alpha)
         interval = apply_two_sided(point, disp, q_lo, q_hi, alpha=s.alpha)
         q_hat = interval.q_hat

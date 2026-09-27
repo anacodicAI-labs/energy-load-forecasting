@@ -11,7 +11,7 @@ from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
 from cuad.config.settings import get_settings
 from cuad.eval.baselines import run_baseline
 from cuad.eval.metrics import bootstrap_ci, mape
-from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, cwc, energy_score, dm_test
+from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, energy_score, dm_test
 from cuad.eval.results import write_results
 
 BASELINES = ("seasonal_naive", "sarima", "quantile", "lightgbm_only", "ets", "prophet", "nbeats", "constant_width", "cuad")
@@ -29,7 +29,7 @@ _METHOD_AGENT: dict[str, str] = {
 }
 
 # Methods that run the whole configured panel rather than one agent.
-_ENSEMBLE_METHODS = frozenset({"cuad", "constant_width"})
+_ENSEMBLE_METHODS = frozenset({"cuad", "cuad_aci", "constant_width"})
 
 
 def _n_predictors(method: str, features: pd.DataFrame) -> int:
@@ -97,7 +97,6 @@ def evaluate(
         hi = raw["hi"]
         row["PICP"] = picp(y_true, lo, hi)
         row["PINAW"] = pinaw(y_true, lo, hi)
-        row["CWC"] = cwc(y_true, lo, hi, alpha=s.alpha)
         row["Winkler"] = winkler(y_true, lo, hi, alpha=s.alpha)
         row["Energy_Score"] = energy_score(y_true, lo, hi)
         picp_lower, picp_upper = bootstrap_ci(
@@ -111,7 +110,6 @@ def evaluate(
     else:
         row["PICP"] = None
         row["PINAW"] = None
-        row["CWC"] = None
         row["Winkler"] = None
         row["Energy_Score"] = None
         row["PICP_CI_lower"] = None
@@ -139,6 +137,12 @@ def run_evaluation(*, write_table: bool = True) -> dict:
                 raw_by_method[name] = raw
                 row = evaluate(name, horizon=h, raw=raw)
                 horizon_rows.append(row)
+                if name == "cuad" and "aci_lo" in raw:
+                    # Same CUAD forecasts, ACI intervals instead of split conformal.
+                    aci_raw = {"y_true": raw["y_true"], "point": raw["point"],
+                               "lo": raw["aci_lo"], "hi": raw["aci_hi"]}
+                    raw_by_method["cuad_aci"] = aci_raw
+                    horizon_rows.append(evaluate("cuad_aci", horizon=h, raw=aci_raw))
             except Exception as e:
                 print(f"Error evaluating {name} at horizon {h}: {e}")
                 
@@ -151,7 +155,7 @@ def run_evaluation(*, write_table: bool = True) -> dict:
                 y_true = cuad_raw["y_true"]
                 
                 for row in horizon_rows:
-                    if row["method"] == "cuad":
+                    if row["method"] in ("cuad", "cuad_aci"):  # same point forecast
                         row["DM_p_value"] = None
                         row["DM_stat"] = None
                         continue
@@ -159,7 +163,7 @@ def run_evaluation(*, write_table: bool = True) -> dict:
                     try:
                         base_raw = raw_by_method[row["method"]]
                         base_point = base_raw["point"]
-                        dm_res = dm_test(y_true, cuad_point, base_point, h=1, crit="MAE")
+                        dm_res = dm_test(y_true, cuad_point, base_point, h=h, crit="MAE")
                         row["DM_p_value"] = dm_res["p_value"]
                         row["DM_stat"] = dm_res["DM_stat"]
                     except Exception as e:

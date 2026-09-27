@@ -93,16 +93,16 @@ def main(argv: list[str] | None = None) -> int:
                 json.dump(conf_res, f, indent=2)
                 
             print("\n### Agent Ablation Results ###")
-            print("| Variant | MAPE | R2 | PICP | PINAW | CWC | Winkler |")
-            print("|---|---|---|---|---|---|---|")
+            print("| Variant | MAPE | R2 | PICP | PINAW | Winkler |")
+            print("|---|---|---|---|---|---|")
             for r in agent_res["results"]:
-                print(f"| {r['Variant']} | {r['MAPE']:.2f} | {r['R2']:.3f} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['CWC']:.3f} | {r['Winkler']:.2f} |")
+                print(f"| {r['Variant']} | {r['MAPE']:.2f} | {r['R2']:.3f} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['Winkler']:.2f} |")
                 
             print("\n### Conformal Mode Ablation Results ###")
-            print("| Mode | PICP | PINAW | CWC | Winkler |")
-            print("|---|---|---|---|---|")
+            print("| Mode | PICP | PINAW | Winkler |")
+            print("|---|---|---|---|")
             for r in conf_res["results"]:
-                print(f"| {r['Mode']} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['CWC']:.3f} | {r['Winkler']:.2f} |")
+                print(f"| {r['Mode']} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['Winkler']:.2f} |")
                 
             print(f"\nSaved JSON results to {ablation_dir}/")
             return 0

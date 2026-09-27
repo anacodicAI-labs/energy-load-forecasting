@@ -16,11 +16,10 @@ from cuad.config.settings import get_settings
 from cuad.data.schemas import AgentOutput
 from cuad.data.splits import load_splits, slice_by_split
 from cuad.eval.baselines import _panel_origin_outputs, _train_panel_once
-from cuad.eval.metrics import cwc, mape, picp, pinaw, r2, winkler
+from cuad.eval.metrics import mape, picp, pinaw, r2, winkler
 from cuad.uncertainty.aggregate import combine
 from cuad.uncertainty.conformal import (
-    StreamPoint,
-    adaptive_conformal,
+    aci_by_lead,
     apply_constant_width,
     apply_interval,
     apply_two_sided,
@@ -78,36 +77,8 @@ def _interval_metrics(y_true: list[float], lo: list[float], hi: list[float], alp
     return {
         "PICP": picp(y_true, lo, hi),
         "PINAW": pinaw(y_true, lo, hi),
-        "CWC": cwc(y_true, lo, hi, alpha=alpha),
         "Winkler": winkler(y_true, lo, hi, alpha=alpha),
     }
-
-
-def _aci_intervals(
-    cal: tuple[list[float], list[float], list[float]],
-    test: tuple[list[float], list[float], list[float]],
-    horizon: int,
-    alpha: float,
-    gamma: float,
-) -> tuple[list[float], list[float]]:
-    """ACI run as one stream per lead time, warmed up on the calibration split.
-
-    All of an origin's `horizon` forecasts are issued before any of its hours
-    are observed, so a single stream would update on lead 1 before predicting
-    lead 2 of the same origin. Per-lead streams avoid that; they are exact when
-    the origin stride is at least the horizon. Returns lo/hi aligned with test.
-    """
-    cal_p, cal_s, cal_y = cal
-    point, disp, y_true = test
-    lo = [0.0] * len(point)
-    hi = [0.0] * len(point)
-    for k in range(horizon):
-        warmup = [StreamPoint(cal_p[i], cal_s[i], cal_y[i]) for i in range(k, len(cal_p), horizon)]
-        idx = list(range(k, len(point), horizon))
-        stream = warmup + [StreamPoint(point[i], disp[i], y_true[i]) for i in idx]
-        for i, iv in zip(idx, list(adaptive_conformal(stream, alpha, gamma))[len(warmup):]):
-            lo[i], hi[i] = iv.lo[0], iv.hi[0]
-    return lo, hi
 
 
 def run_agent_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[str, Any]:
@@ -159,8 +130,8 @@ def run_conformal_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[st
     results.append({"Mode": "Two-sided Conformal", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
 
     # 3. Adaptive Conformal (ACI)
-    aci_lo, aci_hi = _aci_intervals(
-        (cal_p, cal_s, cal_y), (point, disp, y_true), horizon, s.alpha, s.aci_gamma
+    aci_lo, aci_hi = aci_by_lead(
+        (cal_p, cal_s, cal_y), (point, disp, y_true), horizon, s.eval_roll_step, s.alpha, s.aci_gamma
     )
     results.append({"Mode": "Adaptive Conformal (ACI)", **_interval_metrics(y_true, aci_lo, aci_hi, s.alpha)})
 

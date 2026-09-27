@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 
 from cuad.eval.metrics import adjusted_r2, bootstrap_ci, mape, picp, r2
 from cuad.eval.metrics import coverage, pinball, point_metrics, sharpness
+from cuad.eval.metrics import dm_test, energy_score
 
 
 def test_point_metrics_hand_check():
@@ -139,3 +141,41 @@ def test_point_metrics_includes_r2_and_optional_adj_r2():
     with_p = point_metrics(y, yhat, n_features=1)
     assert with_p["R2"] == pytest.approx(without["R2"])
     assert with_p["Adj_R2"] == pytest.approx(adjusted_r2(y, yhat, 1))
+
+
+def test_energy_score_is_exact_uniform_crps():
+    # Uniform(0, 10): E|X - X'| = 10/3. y = 5 inside: E|X - y| = 2.5.
+    assert energy_score([5.0], [0.0], [10.0]) == pytest.approx(2.5 - 10 / 6)
+    # y = -2 below the interval: E|X - y| is the distance to the midpoint, 7.
+    assert energy_score([-2.0], [0.0], [10.0]) == pytest.approx(7.0 - 10 / 6)
+    # A zero-width interval is a point forecast: the score is the absolute error.
+    assert energy_score([3.0], [1.0], [1.0]) == pytest.approx(2.0)
+
+
+def test_energy_score_matches_monte_carlo():
+    rng = np.random.default_rng(0)
+    y, lo, hi = 4.0, 1.0, 9.0
+    x = rng.uniform(lo, hi, 200_000)
+    x2 = rng.uniform(lo, hi, 200_000)
+    mc = np.mean(np.abs(x - y)) - 0.5 * np.mean(np.abs(x - x2))
+    assert energy_score([y], [lo], [hi]) == pytest.approx(mc, rel=1e-2)
+
+
+def test_dm_sign_is_positive_when_first_forecast_is_worse():
+    rng = np.random.default_rng(0)
+    y = rng.normal(100, 5, 480)
+    good = y + rng.normal(0, 1, 480)
+    bad = y + rng.normal(0, 5, 480)
+    assert dm_test(y, bad, good, h=24)["DM_stat"] > 0
+    assert dm_test(y, good, bad, h=24)["DM_stat"] < 0
+
+
+def test_dm_negative_long_run_variance_falls_back_to_h1():
+    # An alternating loss differential (1.5, 0.5, ...) has lag-1 autocovariance
+    # -0.25 = -gamma0, so the h=2 long-run variance is negative. It used to be
+    # floored at 1e-12, giving a DM statistic around 1e6.
+    T = 100
+    pred1 = [1.5 if t % 2 == 0 else 0.5 for t in range(T)]
+    res = dm_test([0.0] * T, pred1, [0.0] * T, h=2)
+    expected = (1.0 / math.sqrt(0.25 / T)) * math.sqrt((T + 1 - 2) / T)
+    assert res["DM_stat"] == pytest.approx(expected)
