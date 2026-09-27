@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import time
 
-from cuad.agents.tools import run_panel
 from cuad.config.settings import get_settings
 from cuad.data.schemas import AgentOutput
+from cuad.eval.baselines import _calibrate_panel, _train_panel_once
 from cuad.orchestration.audit import append_telemetry
 from cuad.orchestration.nodes._helpers import load_frames, ts
 from cuad.orchestration.state import ForecastState
-from cuad.uncertainty.aggregate import combine
 from cuad.uncertainty.attribution import attribute
 from cuad.uncertainty.conformal import (
     StreamPoint,
@@ -18,7 +17,6 @@ from cuad.uncertainty.conformal import (
     fit_split_conformal,
     fit_two_sided,
 )
-from cuad.uncertainty.disagreement import spread
 
 
 def r4_calibrate(state: ForecastState) -> ForecastState:
@@ -30,29 +28,18 @@ def r4_calibrate(state: ForecastState) -> ForecastState:
     point = state["point"]
     disp = state["disagreement"]
 
-    # If fast_calibration is enabled, use only fast agents for the calibration loop 
-    # to avoid retraining expensive models (LSTM, foundation_ts) up to calibration_max_steps times.
-    # Ridge + LightGBM are sufficient for accurate conformal quantile estimation.
-    if s.fast_calibration:
-        _CAL_AGENTS = [
-            n for n in s.panel_names()
-            if n not in {"lstm", "foundation_ts"}
-        ] or ["ridge", "lightgbm"]
-    else:
-        _CAL_AGENTS = s.panel_names()
-
-    cal_points: list[float] = []
-    cal_spreads: list[float] = []
-    cal_y: list[float] = []
-    for i in range(min(len(cal_df) - horizon, s.calibration_max_steps)):
-        window = cal_df.iloc[: i + 168]
-        outs = run_panel(window, 1, train_df, parallel=False, agent_names=_CAL_AGENTS)
-        cal_points.append(combine(outs, method=s.combine_method)[0])
-        cal_spreads.append(spread(outs, metric=s.spread_metric)[0])
-        cal_y.append(float(cal_df.iloc[i + 1]["load_mw"]))
+    # Calibrate the same panel that produced the forecast, exactly as the
+    # benchmark does (eval.baselines.cuad_interval): train it once, run it
+    # predict-only at rolling origins across the calibration split, and score
+    # each origin against the `horizon` hours that follow it. The scores then
+    # match the full-panel, horizon-step spread the interval is applied to.
+    fitted_panel = _train_panel_once(train_df, horizon)
+    cal_points, cal_spreads, cal_y = _calibrate_panel(fitted_panel, cal_df, train_df, horizon)
 
     if s.conformal_mode == "adaptive" and cal_points:
         stream = [StreamPoint(p, sp, y) for p, sp, y in zip(cal_points, cal_spreads, cal_y)]
+        # A trailing label-free point yields the q_hat after every label is used.
+        stream.append(StreamPoint(point[0], disp[0]))
         intervals = list(adaptive_conformal(stream, s.alpha, s.aci_gamma))
         q_hat = intervals[-1].q_hat
         interval = apply_interval(point, disp, q_hat, alpha=s.alpha)

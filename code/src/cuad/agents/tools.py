@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from cuad.config.settings import get_settings
-from cuad.agents.base import AgentConfig, FEATURE_COLS
+from cuad.agents.base import AgentConfig, BaseAgent, FEATURE_COLS
 from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
 from cuad.data.schemas import AgentOutput
 
@@ -28,12 +28,8 @@ def set_global_seeds(seed: int) -> None:
         pass
 
 
-def _fit_predict_one(
-    agent_name: str,
-    features: pd.DataFrame,
-    train_df: pd.DataFrame,
-    horizon: int,
-) -> AgentOutput:
+def fit_agent(agent_name: str, train_df: pd.DataFrame, horizon: int) -> BaseAgent:
+    """Create and fit one agent on train_df, seeded and with any tuned hyperparameters."""
     s = get_settings()
     # Seed before every fit so results are deterministic regardless of call order
     set_global_seeds(s.seed)
@@ -42,13 +38,34 @@ def _fit_predict_one(
     if "random_state" not in hp:
         hp = {**hp, "random_state": s.seed}
     agent = create_agent(agent_name, hyperparams=hp, settings=s)
-    t0 = time.perf_counter()
+    cols = [c for c in FEATURE_COLS if c in train_df.columns]
     cfg = AgentConfig(horizon=horizon, hyperparams=hp)
-    cols = [c for c in FEATURE_COLS if c in features.columns]
+    agent.fit(train_df[cols + ["load_mw"]].dropna(), train_df["load_mw"].dropna(), cfg)
+    return agent
+
+
+def predict_context(features: pd.DataFrame) -> pd.DataFrame:
+    """The frame an agent forecasts from: the feature columns plus observed load.
+
+    load_mw must stay in. Agents read it as the recent history the forecast
+    starts from; without it they fall back to the series they were trained on
+    and forecast from the end of the training data instead of from `features`.
+    """
+    cols = [c for c in FEATURE_COLS + ["load_mw"] if c in features.columns]
+    return features[cols].dropna()
+
+
+def _fit_predict_one(
+    agent_name: str,
+    features: pd.DataFrame,
+    train_df: pd.DataFrame,
+    horizon: int,
+) -> AgentOutput:
+    t0 = time.perf_counter()
     print(f"[agent] {agent_name:20s} → fitting on {len(train_df)} rows ...", flush=True)
     try:
-        agent.fit(train_df[cols + ["load_mw"]].dropna(), train_df["load_mw"].dropna(), cfg)
-        result = agent.predict(features[cols].dropna(), horizon)
+        agent = fit_agent(agent_name, train_df, horizon)
+        result = agent.predict(predict_context(features), horizon)
         elapsed = time.perf_counter() - t0
         print(f"[agent] {agent_name:20s} ✓ done  ({elapsed:.1f}s)", flush=True)
         return result

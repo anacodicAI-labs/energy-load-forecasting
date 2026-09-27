@@ -20,9 +20,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from cuad.agents.base import FEATURE_COLS, AgentConfig
+from cuad.agents.base import AgentConfig
 from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
-from cuad.agents.tools import forecast, set_global_seeds
+from cuad.agents.tools import fit_agent, predict_context, set_global_seeds
 from cuad.config.settings import get_settings
 from cuad.data.schemas import AgentOutput
 from cuad.data.splits import load_splits, slice_by_split
@@ -39,6 +39,14 @@ from cuad.uncertainty.disagreement import spread
 # ---------------------------------------------------------------------------
 # Rolling-origin evaluation helper
 # ---------------------------------------------------------------------------
+
+# Baselines that are a single panel agent: method name -> agent name.
+_SINGLE_AGENT_METHODS: dict[str, str] = {
+    "sarima": "sarima",
+    "quantile": "quantile",
+    "lightgbm_only": "lightgbm",
+}
+
 
 def rolling_origin_eval(
     method: str,
@@ -97,6 +105,12 @@ def rolling_origin_eval(
             AgentConfig(horizon=horizon, hyperparams=hyperparams),
         )
 
+    # Single-agent baselines are fit once on the train split, then forecast each
+    # origin from that origin's own recent context (predict only, no refitting).
+    single_agent = None
+    if method in _SINGLE_AGENT_METHODS:
+        single_agent = fit_agent(_SINGLE_AGENT_METHODS[method], train_df, horizon)
+
     constant_width_q: float | None = None
     if method == "constant_width":
         if _trained_panel is None:
@@ -141,11 +155,8 @@ def rolling_origin_eval(
             all_y_true.extend(y_true_slice)
             all_point.extend(y_hat)
 
-        elif method in ("sarima", "quantile", "lightgbm_only"):
-            agent_name = "sarima" if method == "sarima" else(
-                "quantile" if method == "quantile" else "lightgbm")
-            
-            out = forecast(agent_name, ctx, horizon, train_df=train_df)
+        elif method in _SINGLE_AGENT_METHODS:
+            out = single_agent.predict(predict_context(ctx), horizon)
             all_y_true.extend(y_true_slice)
             all_point.extend(out.y_hat)
             if method == "quantile" and out.quantiles is not None:
@@ -157,12 +168,7 @@ def rolling_origin_eval(
                     has_interval = True
 
         elif method == "constant_width":
-            cols = [c for c in FEATURE_COLS + ["load_mw"] if c in ctx.columns]
-            panel_outs = []
-
-            for agent in _trained_panel:
-                out = agent.predict(ctx[cols].dropna(), horizon)
-                panel_outs.append(out)
+            panel_outs = [agent.predict(predict_context(ctx), horizon) for agent in _trained_panel]
 
             point = combine(panel_outs, method=s.combine_method)
             iv = apply_constant_width(point, constant_width_q, alpha=s.alpha,)
@@ -177,11 +183,7 @@ def rolling_origin_eval(
             if _trained_panel is None or _q_hat is None:
                 raise ValueError("CUAD rolling eval requires pre-trained panel and q_hat")
             # Re-run pre-trained agents in predict-only mode
-            panel_outs = []
-            for agent in _trained_panel:
-                cols = [c for c in FEATURE_COLS + ["load_mw"] if c in ctx.columns]
-                out = agent.predict(ctx[cols].dropna(), horizon)
-                panel_outs.append(out)
+            panel_outs = [agent.predict(predict_context(ctx), horizon) for agent in _trained_panel]
             point = combine(panel_outs, method=s.combine_method)
             disp = spread(panel_outs, metric=s.spread_metric)
             iv = apply_interval(point, disp, _q_hat, alpha=s.alpha)
@@ -283,20 +285,51 @@ def constant_width_conformal(
 
 
 def _train_panel_once(train_df: pd.DataFrame, horizon: int) -> list:
-    """Train all panel agents on train_df once. Returns list of fitted agents."""
+    """Train all panel agents on train_df once. Returns list of fitted agents.
+
+    Uses tools.fit_agent, the same fit as the pipeline's R2 stage, so the
+    benchmark and the live forecast share seeds and tuned hyperparameters.
+    """
     s = get_settings()
-    set_global_seeds(s.seed)
-    panel = build_panel(s)
-    cols = [c for c in FEATURE_COLS if c in train_df.columns]
-    cfg = AgentConfig(horizon=horizon)
     fitted = []
-    for agent in panel:
+    for name in [a.name for a in build_panel(s)]:
         try:
-            agent.fit(train_df[cols + ["load_mw"]].dropna(), train_df["load_mw"].dropna(), cfg)
-            fitted.append(agent)
+            fitted.append(fit_agent(name, train_df, horizon))
         except Exception as e:
-            print(f"[WARN] Failed to fit {agent.name}: {e}")
+            print(f"[WARN] Failed to fit {name}: {e}")
     return fitted
+
+
+def _panel_origin_outputs(
+    fitted_panel: list,
+    history_df: pd.DataFrame,
+    target_df: pd.DataFrame,
+    horizon: int,
+    step: int,
+    *,
+    min_agents: int = 2,
+) -> list[tuple[list[AgentOutput], list[float]]]:
+    """Run fitted agents predict-only at rolling origins across target_df.
+
+    Origin o forecasts from the 168 rows of history_df + target_df[:o] that end
+    just before it, and is paired with the truth target_df[o : o + horizon].
+    An agent that raises is dropped for that origin, and origins left with
+    fewer than min_agents forecasts are skipped (no disagreement to measure).
+    """
+    runs: list[tuple[list[AgentOutput], list[float]]] = []
+    tail = history_df.tail(168)
+    for o in range(0, len(target_df) - horizon + 1, max(1, step)):
+        ctx = predict_context(pd.concat([tail, target_df.iloc[:o]], ignore_index=True).tail(168))
+        outs = []
+        for agent in fitted_panel:
+            try:
+                outs.append(agent.predict(ctx, horizon))
+            except Exception:
+                continue
+        if len(outs) < min_agents:
+            continue
+        runs.append((outs, target_df["load_mw"].iloc[o: o + horizon].astype(float).tolist()))
+    return runs
 
 
 def _calibrate_panel(
@@ -307,35 +340,17 @@ def _calibrate_panel(
 ) -> tuple[list[float], list[float], list[float]]:
     """Run fitted agents over the calibration split (predict-only, no re-training).
 
-    Returns (cal_point, cal_spread, cal_y_true) lists aligned by timestamp.
-    Uses a rolling 168-row context window at each calibration step.
+    Returns (cal_point, cal_spread, cal_y_true) lists aligned by timestamp, one
+    `horizon`-long block per origin, origins every eval_roll_step hours.
     """
     s = get_settings()
-    cols = [c for c in FEATURE_COLS + ["load_mw"] if c in cal_df.columns]
     cal_p: list[float] = []
     cal_s: list[float] = []
     cal_y: list[float] = []
-
-    # Use every eval_roll_step-th hour in the calibration set as an origin
-    step = max(1, s.eval_roll_step)
-    for o in range(0, len(cal_df) - horizon + 1, step):
-        history = pd.concat([train_df, cal_df.iloc[:o]], ignore_index=True)
-        ctx = history.tail(168)
-        if len(ctx) < 1:
-            continue
-        panel_outs = []
-        for agent in fitted_panel:
-            try:
-                out = agent.predict(ctx[cols].dropna(), horizon)
-                panel_outs.append(out)
-            except Exception:
-                continue
-        if len(panel_outs) < 2:
-            continue
-        cal_p.extend(combine(panel_outs, method=s.combine_method))
-        cal_s.extend(spread(panel_outs, metric=s.spread_metric))
-        cal_y.extend(cal_df["load_mw"].iloc[o: o + horizon].astype(float).tolist())
-
+    for outs, y in _panel_origin_outputs(fitted_panel, train_df, cal_df, horizon, s.eval_roll_step):
+        cal_p.extend(combine(outs, method=s.combine_method))
+        cal_s.extend(spread(outs, metric=s.spread_metric))
+        cal_y.extend(y)
     return cal_p, cal_s, cal_y
 
 
