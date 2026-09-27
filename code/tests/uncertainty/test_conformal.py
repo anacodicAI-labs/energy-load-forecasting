@@ -42,6 +42,14 @@ def test_adaptive_recovers_coverage():
     assert intervals[-1].q_hat > 0
 
 
+def test_adaptive_interval_does_not_see_its_own_label():
+    # With no labels observed yet, the first interval must use the initial
+    # q_hat (1.0 -> [99, 101]); fitting q_hat on this point's own score first
+    # would stretch it to exactly reach y = 150.
+    iv = next(adaptive_conformal([StreamPoint(100.0, 1.0, 150.0)], alpha=0.1))
+    assert (iv.lo[0], iv.hi[0]) == (99.0, 101.0)
+
+
 def test_sharper_than_constant_width():
     cal_p = [100.0] * 100
     cal_s = [10.0] * 100

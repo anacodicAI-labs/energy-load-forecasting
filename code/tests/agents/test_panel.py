@@ -7,6 +7,7 @@ from cuad.agents.base import AgentConfig
 from cuad.agents.registry import AGENT_CLASSES, AGENT_FAMILIES, build_panel
 from cuad.agents.ridge import RidgeAgent
 from cuad.agents.tools import forecast
+from cuad.data.feature_builder import DataConfig, build_features
 
 
 def _fake_df(n: int = 200) -> pd.DataFrame:
@@ -65,3 +66,26 @@ def test_latency_cost_populated():
     out = forecast("foundation_ts", _fake_df(), 24)
     assert out.latency_ms >= 0
     assert out.cost_usd is not None
+
+
+def test_forecast_starts_from_context_not_train_end():
+    """The forecast must continue the context it is given.
+
+    Load sits at ~15,000 MW inside the context window but ~10,000 MW where the
+    training split ends. Dropping load_mw from the predict frame made agents
+    fall back to their training history, so they forecast ~10,000 MW here.
+    """
+    n = 3000
+    ts = pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC")
+    t = np.arange(n)
+    load = 10_000 + 500 * np.sin(2 * np.pi * t / 24) + 5_000 * ((t >= 1000) & (t < 2000))
+    weather = pd.DataFrame(
+        {"timestamp": ts, "temp_c": 12.0, "humidity": 50.0, "wind_ms": 3.0, "precip": 0.0}
+    )
+    features = build_features(pd.DataFrame({"timestamp": ts, "load_mw": load}), weather, DataConfig())
+    train = features.iloc[:2200]   # ends back at the ~10,000 MW level
+    ctx = features.iloc[1300:1500]  # inside the ~15,000 MW block
+
+    out = forecast("ridge", ctx, horizon=6, train_df=train)
+    assert "error" not in out.meta
+    assert np.mean(out.y_hat) > 13_500

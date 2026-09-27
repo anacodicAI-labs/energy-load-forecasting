@@ -101,18 +101,19 @@ def adaptive_conformal(
     q_hat = 1.0
     cal_scores: list[float] = []
     for pt in stream:
-        if pt.y_true is not None:
-            if cal_scores:
-                lo = pt.point - q_hat * pt.spread
-                hi = pt.point + q_hat * pt.spread
-                err = 1 if not (lo <= pt.y_true <= hi) else 0
-                alpha_t = adaptive_conformal_step(alpha_t, err, alpha, gamma)
-            score = abs(pt.y_true - pt.point) / max(pt.spread, 1e-6)
-            cal_scores.append(score)
-            n = len(cal_scores)
-            q_level = math.ceil((n + 1) * (1 - alpha_t)) / n
-            q_level = min(max(q_level, 0.0), 1.0)
-            q_hat = float(np.quantile(cal_scores, q_level))
+        # Issue the interval BEFORE this point's label is used: an online
+        # interval can only depend on labels already observed.
         lo = pt.point - q_hat * pt.spread
         hi = pt.point + q_hat * pt.spread
         yield Interval(alpha=1 - alpha_t, lo=[lo], hi=[hi], q_hat=q_hat)
+        if pt.y_true is None:
+            continue
+        if cal_scores:
+            err = 1 if not (lo <= pt.y_true <= hi) else 0
+            alpha_t = adaptive_conformal_step(alpha_t, err, alpha, gamma)
+        score = abs(pt.y_true - pt.point) / max(pt.spread, 1e-6)
+        cal_scores.append(score)
+        n = len(cal_scores)
+        q_level = math.ceil((n + 1) * (1 - alpha_t)) / n
+        q_level = min(max(q_level, 0.0), 1.0)
+        q_hat = float(np.quantile(cal_scores, q_level))
