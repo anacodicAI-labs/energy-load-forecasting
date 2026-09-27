@@ -28,6 +28,7 @@ from cuad.data.schemas import AgentOutput
 from cuad.data.splits import load_splits, slice_by_split
 from cuad.uncertainty.aggregate import combine
 from cuad.uncertainty.conformal import (
+    aci_by_lead,
     apply_constant_width,
     apply_interval,
     fit_constant_width,
@@ -85,6 +86,7 @@ def rolling_origin_eval(
     all_point: list[float] = []
     all_lo: list[float] = []
     all_hi: list[float] = []
+    all_spread: list[float] = []
     has_interval = False
 
     n_test = len(test_df)
@@ -191,6 +193,7 @@ def rolling_origin_eval(
             all_point.extend(point)
             all_lo.extend(iv.lo)
             all_hi.extend(iv.hi)
+            all_spread.extend(disp)
             has_interval = True
 
     result: dict[str, Any] = {
@@ -202,6 +205,8 @@ def rolling_origin_eval(
     if has_interval and all_lo:
         result["lo"] = all_lo
         result["hi"] = all_hi
+    if all_spread:
+        result["spread"] = all_spread
     return result
 
 
@@ -258,7 +263,7 @@ def prophet_forecast(
     model = Prophet(
         daily_seasonality=True,
         weekly_seasonality=True,
-        yearly_seasonality=False,
+        yearly_seasonality=True,
     )
     model.fit(prophet_df)
 
@@ -390,6 +395,13 @@ def cuad_interval(
     )
     result["q_hat"] = q_hat
     result["agents"] = [a.name for a in fitted_panel]
+    # ACI on the same forecasts: warmed up on calibration, then updated online
+    # across the test origins as each hour is observed (reported as cuad_aci).
+    result["aci_lo"], result["aci_hi"] = aci_by_lead(
+        (cal_p, cal_s, cal_y),
+        (result["point"], result["spread"], result["y_true"]),
+        horizon, s.eval_roll_step, s.alpha, s.aci_gamma,
+    )
     return result
 
 

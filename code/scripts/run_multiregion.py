@@ -70,8 +70,8 @@ def run_multiregion():
     lines = [
         "# CUAD Multi-Region Benchmark Results",
         "",
-        "| Region | Method | Horizon | MAPE (%) | RMSE | PICP | PINAW | CWC | Winkler | Energy Score |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Region | Method | Horizon | MAPE (%) | RMSE | PICP | PINAW | Winkler | Energy Score |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     
     # Display results for horizon = 24 (default)
@@ -88,7 +88,6 @@ def run_multiregion():
                 f"{row.get('RMSE', 0.0):.2f}",
                 f"{row.get('PICP', 0.0):.3f}" if row.get("PICP") is not None else "-",
                 f"{row.get('PINAW', 0.0):.3f}" if row.get("PINAW") is not None else "-",
-                f"{row.get('CWC', 0.0):.3f}" if row.get("CWC") is not None else "-",
                 f"{row.get('Winkler', 0.0):.2f}" if row.get("Winkler") is not None else "-",
                 f"{row.get('Energy_Score', 0.0):.2f}" if row.get("Energy_Score") is not None else "-",
             ]
