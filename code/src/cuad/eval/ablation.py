@@ -1,177 +1,161 @@
+"""Agent and conformal-mode ablations, scored the same way as the benchmark.
+
+Both studies train the panel once, calibrate it predict-only across the
+calibration split, and evaluate at rolling origins across the whole test split
+(see eval.baselines). Every variant within a study is scored on the same panel
+forecasts, so differences come from the variant, not from refitting.
+"""
 from __future__ import annotations
 
 from typing import Any
+
 import pandas as pd
 
+from cuad.agents.tools import fit_agent
 from cuad.config.settings import get_settings
+from cuad.data.schemas import AgentOutput
 from cuad.data.splits import load_splits, slice_by_split
-from cuad.agents.tools import run_panel, forecast
+from cuad.eval.baselines import _panel_origin_outputs, _train_panel_once
+from cuad.eval.metrics import mape, picp, pinaw, r2, winkler
 from cuad.uncertainty.aggregate import combine
-from cuad.uncertainty.disagreement import spread
 from cuad.uncertainty.conformal import (
-    fit_split_conformal,
+    aci_by_lead,
+    apply_constant_width,
     apply_interval,
-    fit_two_sided,
     apply_two_sided,
     fit_constant_width,
-    apply_constant_width,
-    adaptive_conformal,
-    StreamPoint,
+    fit_split_conformal,
+    fit_two_sided,
 )
-from cuad.eval.metrics import mape, picp, pinaw, cwc, winkler, r2
+from cuad.uncertainty.disagreement import spread
+
+Runs = list[tuple[list[AgentOutput], list[float]]]
+
+
+def _frames(features: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    splits = load_splits(get_settings().splits_path)
+    return (
+        slice_by_split(features, splits, "train"),
+        slice_by_split(features, splits, "calibration"),
+        slice_by_split(features, splits, "test"),
+    )
+
+
+def _panel_runs(
+    train_df: pd.DataFrame, cal_df: pd.DataFrame, test_df: pd.DataFrame, horizon: int
+) -> tuple[list[str], Runs, Runs]:
+    """Train the panel once; return its agent names and its calibration and test runs."""
+    step = get_settings().eval_roll_step
+    fitted = _train_panel_once(train_df, horizon)
+    cal_runs = _panel_origin_outputs(fitted, train_df, cal_df, horizon, step)
+    history = pd.concat([train_df, cal_df], ignore_index=True)
+    test_runs = _panel_origin_outputs(fitted, history, test_df, horizon, step)
+    return [a.name for a in fitted], cal_runs, test_runs
+
+
+def _flatten(runs: Runs, agents: set[str] | None = None) -> tuple[list[float], list[float], list[float]]:
+    """Point, spread and truth concatenated across origins, for a subset of agents.
+
+    Origins where fewer than 2 of the chosen agents forecast are skipped whole,
+    so the result stays a sequence of `horizon`-long blocks.
+    """
+    s = get_settings()
+    point: list[float] = []
+    disp: list[float] = []
+    y_true: list[float] = []
+    for outs, y in runs:
+        chosen = [o for o in outs if agents is None or o.agent in agents]
+        if len(chosen) < 2:
+            continue
+        point.extend(combine(chosen, method=s.combine_method))
+        disp.extend(spread(chosen, metric=s.spread_metric))
+        y_true.extend(y)
+    return point, disp, y_true
+
+
+def _interval_metrics(y_true: list[float], lo: list[float], hi: list[float], alpha: float) -> dict[str, float]:
+    return {
+        "PICP": picp(y_true, lo, hi),
+        "PINAW": pinaw(y_true, lo, hi),
+        "Winkler": winkler(y_true, lo, hi, alpha=alpha),
+    }
 
 
 def run_agent_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[str, Any]:
     """Evaluates prediction interval metrics leaving one agent out of the panel at a time."""
     s = get_settings()
-    splits = load_splits(s.splits_path)
-    train_df = slice_by_split(features, splits, "train")
-    cal_df = slice_by_split(features, splits, "calibration")
-    test_df = slice_by_split(features, splits, "test")
-    y_true = test_df["load_mw"].head(horizon).tolist()
+    train_df, cal_df, test_df = _frames(features)
+    names, cal_runs, test_runs = _panel_runs(train_df, cal_df, test_df, horizon)
 
-    # Step 1: Run panel once for ALL agents
-    ctx_test = test_df.head(max(horizon, 168))
-    full_test_outs = run_panel(ctx_test, horizon, train_df, parallel=False)
-    
-    # Calibration predictions
-    cal_steps = min(len(cal_df) - 1, s.calibration_max_steps)
-    cal_outs_by_step = []
-    cal_y = []
-    for i in range(cal_steps):
-        w = cal_df.iloc[: i + 168]
-        o = run_panel(w, 1, train_df, parallel=False)
-        cal_outs_by_step.append(o)
-        cal_y.append(float(cal_df.iloc[i + 1]["load_mw"]))
-
-    # Step 2: Define combinations (Full and leave-one-out)
-    all_agent_names = [o.agent for o in full_test_outs]
-    combinations = {"Full Panel": all_agent_names}
-    for name in all_agent_names:
-        if len(all_agent_names) > 2:  # need at least 2 agents for spread calculation
-            combinations[f"w/o {name}"] = [n for n in all_agent_names if n != name]
+    combinations = {"Full Panel": names}
+    if len(names) > 2:  # leaving one out must still leave 2 agents to disagree
+        for name in names:
+            combinations[f"w/o {name}"] = [n for n in names if n != name]
 
     results = []
     for label, agents in combinations.items():
-        # Filter test outputs
-        test_outs = [o for o in full_test_outs if o.agent in agents]
-        point = combine(test_outs, method=s.combine_method)
-        disp = spread(test_outs, metric=s.spread_metric)
-        
-        # Filter calibration outputs
-        cal_p, cal_s = [], []
-        for o in cal_outs_by_step:
-            step_outs = [sub_o for sub_o in o if sub_o.agent in agents]
-            cal_p.append(combine(step_outs, method=s.combine_method)[0])
-            cal_s.append(spread(step_outs, metric=s.spread_metric)[0])
-            
+        cal_p, cal_s, cal_y = _flatten(cal_runs, set(agents))
+        point, disp, y_true = _flatten(test_runs, set(agents))
         q = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha)
         iv = apply_interval(point, disp, q, alpha=s.alpha)
-        
-        # R2 only, no Adj_R2: this study scores a single `horizon`-point window,
-        # so n < p + 1 against the ~32 FEATURE_COLS and the adjustment would be
-        # undefined for every variant. Use the benchmark table for adjusted R^2.
+        # R2 only; adjusted R^2 for the ensembles is in the benchmark table.
         results.append({
             "Variant": label,
             "MAPE": mape(y_true, point),
             "R2": r2(y_true, point),
-            "PICP": picp(y_true, iv.lo, iv.hi),
-            "PINAW": pinaw(y_true, iv.lo, iv.hi),
-            "CWC": cwc(y_true, iv.lo, iv.hi, alpha=s.alpha),
-            "Winkler": winkler(y_true, iv.lo, iv.hi, alpha=s.alpha),
+            **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha),
         })
-        
-    return {"results": results, "agents": all_agent_names}
+
+    return {"results": results, "agents": names}
 
 
 def run_conformal_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[str, Any]:
     """Compares different conformal modes (Split, Two-sided, ACI, Constant Width) and Direct QR."""
     s = get_settings()
-    splits = load_splits(s.splits_path)
-    train_df = slice_by_split(features, splits, "train")
-    cal_df = slice_by_split(features, splits, "calibration")
-    test_df = slice_by_split(features, splits, "test")
-    y_true = test_df["load_mw"].head(horizon).tolist()
-
-    # Get predictions from full panel
-    ctx_test = test_df.head(max(horizon, 168))
-    full_test_outs = run_panel(ctx_test, horizon, train_df, parallel=False)
-    point = combine(full_test_outs, method=s.combine_method)
-    disp = spread(full_test_outs, metric=s.spread_metric)
-    
-    # Get calibration predictions
-    cal_steps = min(len(cal_df) - 1, s.calibration_max_steps)
-    cal_p, cal_s, cal_y = [], [], []
-    for i in range(cal_steps):
-        w = cal_df.iloc[: i + 168]
-        o = run_panel(w, 1, train_df, parallel=False)
-        cal_p.append(combine(o, method=s.combine_method)[0])
-        cal_s.append(spread(o, metric=s.spread_metric)[0])
-        cal_y.append(float(cal_df.iloc[i + 1]["load_mw"]))
+    train_df, cal_df, test_df = _frames(features)
+    _, cal_runs, test_runs = _panel_runs(train_df, cal_df, test_df, horizon)
+    cal_p, cal_s, cal_y = _flatten(cal_runs)
+    point, disp, y_true = _flatten(test_runs)
 
     results = []
 
     # 1. Split Conformal
     q_split = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha)
-    iv_split = apply_interval(point, disp, q_split, alpha=s.alpha)
-    results.append({
-        "Mode": "Split Conformal",
-        "PICP": picp(y_true, iv_split.lo, iv_split.hi),
-        "PINAW": pinaw(y_true, iv_split.lo, iv_split.hi),
-        "CWC": cwc(y_true, iv_split.lo, iv_split.hi, alpha=s.alpha),
-        "Winkler": winkler(y_true, iv_split.lo, iv_split.hi, alpha=s.alpha),
-    })
+    iv = apply_interval(point, disp, q_split, alpha=s.alpha)
+    results.append({"Mode": "Split Conformal", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
 
     # 2. Two-sided Conformal
     q_lo, q_hi = fit_two_sided(cal_p, cal_s, cal_y, s.alpha)
-    iv_two = apply_two_sided(point, disp, q_lo, q_hi, alpha=s.alpha)
-    results.append({
-        "Mode": "Two-sided Conformal",
-        "PICP": picp(y_true, iv_two.lo, iv_two.hi),
-        "PINAW": pinaw(y_true, iv_two.lo, iv_two.hi),
-        "CWC": cwc(y_true, iv_two.lo, iv_two.hi, alpha=s.alpha),
-        "Winkler": winkler(y_true, iv_two.lo, iv_two.hi, alpha=s.alpha),
-    })
+    iv = apply_two_sided(point, disp, q_lo, q_hi, alpha=s.alpha)
+    results.append({"Mode": "Two-sided Conformal", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
 
     # 3. Adaptive Conformal (ACI)
-    stream = [
-        StreamPoint(point=p, spread=s_val, y_true=y)
-        for p, s_val, y in zip(point, disp, y_true)
-    ]
-    iv_aci_list = list(adaptive_conformal(stream, s.alpha, s.aci_gamma))
-    aci_lo = [iv.lo[0] for iv in iv_aci_list]
-    aci_hi = [iv.hi[0] for iv in iv_aci_list]
-    results.append({
-        "Mode": "Adaptive Conformal (ACI)",
-        "PICP": picp(y_true, aci_lo, aci_hi),
-        "PINAW": pinaw(y_true, aci_lo, aci_hi),
-        "CWC": cwc(y_true, aci_lo, aci_hi, alpha=s.alpha),
-        "Winkler": winkler(y_true, aci_lo, aci_hi, alpha=s.alpha),
-    })
+    aci_lo, aci_hi = aci_by_lead(
+        (cal_p, cal_s, cal_y), (point, disp, y_true), horizon, s.eval_roll_step, s.alpha, s.aci_gamma
+    )
+    results.append({"Mode": "Adaptive Conformal (ACI)", **_interval_metrics(y_true, aci_lo, aci_hi, s.alpha)})
 
     # 4. Constant Width Conformal (Naive CP)
     q_const = fit_constant_width(cal_p, cal_y, s.alpha)
-    iv_const = apply_constant_width(point, q_const, alpha=s.alpha)
-    results.append({
-        "Mode": "Constant Width CP",
-        "PICP": picp(y_true, iv_const.lo, iv_const.hi),
-        "PINAW": pinaw(y_true, iv_const.lo, iv_const.hi),
-        "CWC": cwc(y_true, iv_const.lo, iv_const.hi, alpha=s.alpha),
-        "Winkler": winkler(y_true, iv_const.lo, iv_const.hi, alpha=s.alpha),
-    })
+    iv = apply_constant_width(point, q_const, alpha=s.alpha)
+    results.append({"Mode": "Constant Width CP", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
 
-    # 5. Direct Quantile Regression (No CP)
-    quantile_out = forecast("quantile", ctx_test, horizon, train_df=train_df)
-    if quantile_out.quantiles is not None:
-        q05 = quantile_out.quantiles.get(0.05, quantile_out.quantiles.get(0.1, []))
-        q95 = quantile_out.quantiles.get(0.95, quantile_out.quantiles.get(0.9, []))
+    # 5. Direct Quantile Regression (No CP): the quantile agent's own bands,
+    # fit once and forecast at the same test origins.
+    qr = fit_agent("quantile", train_df, horizon)
+    history = pd.concat([train_df, cal_df], ignore_index=True)
+    qr_lo: list[float] = []
+    qr_hi: list[float] = []
+    qr_y: list[float] = []
+    for outs, y in _panel_origin_outputs([qr], history, test_df, horizon, s.eval_roll_step, min_agents=1):
+        bands = outs[0].quantiles or {}
+        q05 = bands.get(0.05, bands.get(0.1, []))
+        q95 = bands.get(0.95, bands.get(0.9, []))
         if len(q05) == horizon and len(q95) == horizon:
-            results.append({
-                "Mode": "Direct Quantile Regression",
-                "PICP": picp(y_true, q05, q95),
-                "PINAW": pinaw(y_true, q05, q95),
-                "CWC": cwc(y_true, q05, q95, alpha=s.alpha),
-                "Winkler": winkler(y_true, q05, q95, alpha=s.alpha),
-            })
-            
+            qr_lo.extend(q05)
+            qr_hi.extend(q95)
+            qr_y.extend(y)
+    if qr_y:
+        results.append({"Mode": "Direct Quantile Regression", **_interval_metrics(qr_y, qr_lo, qr_hi, s.alpha)})
+
     return {"results": results}

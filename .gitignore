@@ -9,7 +9,7 @@ __pycache__/
 # Artifacts
 runs/
 saved_models/
-results/
+
 
 # Data caches (regenerate via build-data). Anchored to code/ where the data lives;
 # a bare "data/raw/" is anchored to the repo root and would not match code/data/.

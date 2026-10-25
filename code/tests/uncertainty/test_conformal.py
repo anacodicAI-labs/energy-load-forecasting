@@ -4,6 +4,7 @@ import numpy as np
 
 from cuad.data.schemas import AgentOutput
 from cuad.uncertainty.conformal import (
+    aci_by_lead,
     adaptive_conformal,
     apply_constant_width,
     apply_interval,
@@ -40,6 +41,44 @@ def test_adaptive_recovers_coverage():
     stream = [StreamPoint(100.0, 5.0, 100.0 + (10 if i > 50 else 0)) for i in range(100)]
     intervals = list(adaptive_conformal(stream, alpha=0.1, gamma=0.05))
     assert intervals[-1].q_hat > 0
+
+
+def test_adaptive_interval_does_not_see_its_own_label():
+    # With no labels observed yet, the first interval must use the initial
+    # q_hat (1.0 -> [99, 101]); fitting q_hat on this point's own score first
+    # would stretch it to exactly reach y = 150.
+    iv = next(adaptive_conformal([StreamPoint(100.0, 1.0, 150.0)], alpha=0.1))
+    assert (iv.lo[0], iv.hi[0]) == (99.0, 101.0)
+
+
+def test_adaptive_delay_holds_labels_back():
+    stream = [StreamPoint(100.0, 1.0, 150.0)] * 3
+    # delay=1: the 2nd interval is issued before the 1st label is observed.
+    delayed = list(adaptive_conformal(stream, alpha=0.1, delay=1))
+    assert [iv.q_hat for iv in delayed] == [1.0, 1.0, 50.0]
+    # delay=0: the 1st label is used before the 2nd interval.
+    assert list(adaptive_conformal(stream, alpha=0.1))[1].q_hat == 50.0
+
+
+def test_aci_by_lead_uses_a_label_only_once_observed():
+    # horizon 4, origins 2 hours apart, 3 test origins (blocks of 4).
+    horizon, step = 4, 2
+    cal = ([100.0] * 8, [1.0] * 8, [101.0] * 8)
+    point, disp = [100.0] * 12, [1.0] * 12
+    y = [101.0] * 12
+
+    def run(y_true):
+        return aci_by_lead(cal, (point, disp, y_true), horizon, step, alpha=0.1)
+
+    base_lo, _ = run(y)
+    # Lead 3 of origin 0 is hour 3, observed only after origin 1 (hour 2) is
+    # issued: it may move origin 2's lead-3 interval but not origin 1's.
+    lead3 = run([150.0 if i == 3 else v for i, v in enumerate(y)])[0]
+    assert lead3[7] == base_lo[7]
+    assert lead3[11] != base_lo[11]
+    # Lead 1 of origin 0 is hour 1, observed before origin 1 is issued.
+    lead1 = run([150.0 if i == 1 else v for i, v in enumerate(y)])[0]
+    assert lead1[5] != base_lo[5]
 
 
 def test_sharper_than_constant_width():

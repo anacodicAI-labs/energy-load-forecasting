@@ -113,12 +113,6 @@ def pinball(y_true: list[float], q_hat: list[float], tau: float = 0.5) -> float:
     return float(np.mean(np.maximum(tau * err, (tau - 1) * err)))
 
 
-def crps(y_true: list[float], lo: list[float], hi: list[float]) -> float:
-    """Approximate CRPS from interval endpoints (uniform approximation)."""
-    mid = [(a + b) / 2 for a, b in zip(lo, hi)]
-    return mae(y_true, mid)
-
-
 def cost_metrics(agent_outputs: list[AgentOutput | dict]) -> dict[str, float]:
     latencies = []
     costs = []
@@ -187,26 +181,22 @@ def cwc(
     return float(w * (1.0 + gamma * np.exp(-eta * (p - (1.0 - alpha)))))
 
 
-def energy_score(
-    y_true: list[float], lo: list[float], hi: list[float], n_samples: int = 100
-) -> float:
-    """Univariate Energy Score approximated by drawing uniform samples from the PI."""
-    yt = np.array(y_true)
-    l_a = np.array(lo)
-    h_a = np.array(hi)
-    
-    # Generate n_samples for each observation uniformly between lo and hi
-    samples = np.random.uniform(l_a[:, None], h_a[:, None], size=(len(yt), n_samples))
-    
-    # E|X - y|
-    term1 = np.mean(np.abs(samples - yt[:, None]), axis=1)
-    
-    # E|X - X'|: Mean pairwise absolute difference
-    # Vectorized compute: (n_samples, n_samples) diff per observation, then mean
-    diffs = np.abs(samples[:, :, None] - samples[:, None, :])
-    term2 = np.mean(diffs, axis=(1, 2))
-    
-    return float(np.mean(term1 - 0.5 * term2))
+def energy_score(y_true: list[float], lo: list[float], hi: list[float]) -> float:
+    """Univariate Energy Score (= CRPS) of a Uniform(lo, hi) predictive distribution.
+
+    An interval is not a full predictive distribution, so this scores the
+    uniform distribution over it. Closed form of E|X - y| - E|X - X'| / 2,
+    exact and deterministic (it used to be a Monte Carlo estimate).
+    """
+    yt = np.array(y_true, dtype=float)
+    a = np.array(lo, dtype=float)
+    b = np.array(hi, dtype=float)
+    w = b - a
+    u = np.clip(yt, a, b)  # the point of [lo, hi] nearest y
+    safe_w = np.where(w > 0, w, 1.0)
+    inside = np.where(w > 0, ((u - a) ** 2 + (b - u) ** 2) / (2 * safe_w), 0.0)
+    # E|X - y| = |y - u| + inside;  E|X - X'| = w / 3
+    return float(np.mean(np.abs(yt - u) + inside - w / 6))
 
 
 def dm_test(
@@ -248,9 +238,14 @@ def dm_test(
             gamma[k] = np.mean((d[k:] - mean_d) * (d[:-k] - mean_d))
             
     var_d = (gamma[0] + 2 * np.sum(gamma[1:])) / T
+    if var_d <= 0 and h > 1:
+        # The truncated long-run variance can go negative at long horizons;
+        # fall back to h=1 as R's forecast::dm.test does.
+        h = 1
+        var_d = gamma[0] / T
     if var_d <= 0:
         var_d = 1e-12
-        
+
     dm_stat = mean_d / np.sqrt(var_d)
     
     # HLN Correction factor
