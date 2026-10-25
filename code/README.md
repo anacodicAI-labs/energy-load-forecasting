@@ -279,6 +279,8 @@ At test time the interval is: `[point − q̂·spread, point + q̂·spread]`
 
 Default: `alpha=0.1` (90% prediction interval), `mode=split`.
 
+The mode applies to the live pipeline (`main.py run`, the API and MCP). The benchmark (`main.py eval`) reports both on the same panel forecasts: `cuad` (split conformal) and `cuad_aci` (ACI warmed up on the calibration split, one stream per lead time, each hour used only once it has been observed).
+
 ---
 
 ## Evaluation Metrics
@@ -297,13 +299,12 @@ Default: `alpha=0.1` (90% prediction interval), `mode=split`.
 |--------|-------------|
 | **PICP** | Prediction Interval Coverage Probability |
 | **PINAW** | Prediction Interval Normalised Average Width |
-| **CWC** | Coverage-Width Criterion (penalises undercoverage) |
 | **Winkler** | Winkler interval score |
-| **Energy Score** | Proper scoring rule (uniform PI sample approximation) |
+| **Energy Score** | CRPS of a uniform distribution over the interval (exact closed form) |
 
 ### Statistical Tests
 
-- **Diebold-Mariano (HLN)** — pairwise forecast accuracy comparison
+- **Diebold-Mariano (HLN)** — CUAD vs each baseline, MAE loss, at the row's horizon. `DM stat` > 0 means CUAD's errors are larger; < 0 means CUAD is more accurate
 - **Stratified coverage** — PICP broken down by hour, day-of-week, season, and event flag
 
 ---
@@ -354,7 +355,6 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |
 | `PANELCAST_UNCERTAINTY_ALPHA` | `0.1` | Miscoverage rate (0.1 → 90% PI) |
 | `PANELCAST_UNCERTAINTY_MODE` | `split` | `split` / `constant` / `aci` |
-| `PANELCAST_UNCERTAINTY_FAST_CALIBRATION` | `true` | Skip heavy models in cal loop |
 | `PANELCAST_UNCERTAINTY_ACI_GAMMA` | `0.005` | ACI step size |
 | `PANELCAST_CV_N_FOLDS` | `5` | Walk-forward CV folds |
 | `PANELCAST_CV_TUNE_METRIC` | `MAPE` | Tuning objective: `MAPE` / `RMSE` / `MAE` |

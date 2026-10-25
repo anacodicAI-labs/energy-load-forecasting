@@ -175,6 +175,7 @@ def test_constant_width_trains_panel_once(monkeypatch):
         eval_roll_step=1,
         seed=42,
         combine_method="mean",
+        spread_metric="std",
         alpha=0.1,
     )
     train_calls = []
@@ -203,6 +204,7 @@ def test_constant_width_trains_panel_once(monkeypatch):
     )
 
     assert train_calls == [1]
-    assert agents[0].predict_calls == 4
-    assert agents[1].predict_calls == 4
+    # predict-only: 3 calibration origins + 4 test origins, never a refit
+    assert agents[0].predict_calls == 7
+    assert agents[1].predict_calls == 7
     assert len(result["point"]) == 4
