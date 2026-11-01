@@ -9,7 +9,7 @@ import pandas as pd
 from cuad.agents.base import FEATURE_COLS
 from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
 from cuad.config.settings import get_settings
-from cuad.eval.baselines import run_baseline
+from cuad.eval.baselines import run_baseline, train_eval_panel
 from cuad.eval.metrics import bootstrap_ci, mape
 from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, energy_score, dm_test
 from cuad.eval.results import write_results
@@ -131,9 +131,15 @@ def run_evaluation(*, write_table: bool = True) -> dict:
     for h in horizons:
         horizon_rows = []
         raw_by_method = {}
+        panel = None  # trained once per horizon, shared by constant_width and cuad
         for name in BASELINES:
             try:
-                raw = run_baseline(name, features, h)
+                kwargs = {}
+                if name in ("constant_width", "cuad"):
+                    if panel is None:
+                        panel = train_eval_panel(features, h)
+                    kwargs["trained_panel"] = panel
+                raw = run_baseline(name, features, h, **kwargs)
                 raw_by_method[name] = raw
                 row = evaluate(name, horizon=h, raw=raw)
                 horizon_rows.append(row)

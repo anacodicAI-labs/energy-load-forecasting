@@ -15,6 +15,10 @@ Key design decisions
 
 from __future__ import annotations
 
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from typing import Any
 
 import numpy as np
@@ -47,6 +51,66 @@ _SINGLE_AGENT_METHODS: dict[str, str] = {
     "quantile": "quantile",
     "lightgbm_only": "lightgbm",
 }
+
+# Baselines refit from scratch at every origin. These dominate the benchmark's
+# runtime, so with several cores the refits run in parallel worker processes.
+_REFIT_METHODS = frozenset({"ets", "prophet"})
+
+# Set in each worker by _init_refit_worker: train + cal + test (timestamp, load_mw).
+_refit_history: pd.DataFrame | None = None
+
+
+def _refit_workers() -> int:
+    """Cores granted to the job: NSLOTS is set by SGE from ``-pe omp N``."""
+    try:
+        return max(1, int(os.environ.get("NSLOTS", "1")))
+    except ValueError:
+        return 1
+
+
+def _init_refit_worker(history: pd.DataFrame) -> None:
+    global _refit_history
+    _refit_history = history
+    # One thread per worker, so N workers use N cores rather than N x NSLOTS.
+    try:
+        from threadpoolctl import threadpool_limits
+
+        threadpool_limits(1)
+    except ImportError:
+        pass
+
+
+def _refit_one(task: tuple[str, int, int]) -> list[float]:
+    method, end, horizon = task
+    history = _refit_history.iloc[:end]
+    if method == "ets":
+        return ets_forecast(history, horizon)
+    return prophet_forecast(history, horizon)
+
+
+def _parallel_refits(
+    method: str,
+    history: pd.DataFrame,
+    ends: list[int],
+    horizon: int,
+    workers: int,
+) -> list[list[float]] | None:
+    """Forecast from ``history.iloc[:end]`` for each end, in order.
+
+    Returns None if the worker pool itself fails, so the caller refits serially.
+    A failing fit raises exactly as it would in the serial loop.
+    """
+    try:
+        with ProcessPoolExecutor(
+            max_workers=min(workers, len(ends)),
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=_init_refit_worker,
+            initargs=(history,),
+        ) as pool:
+            return list(pool.map(_refit_one, [(method, end, horizon) for end in ends]))
+    except (BrokenProcessPool, OSError) as e:
+        print(f"[WARN] Parallel {method} refits failed ({e}); refitting serially")
+        return None
 
 
 def rolling_origin_eval(
@@ -120,6 +184,17 @@ def rolling_origin_eval(
         cal_p, _, cal_y_vals = _calibrate_panel(_trained_panel, cal_df, train_df, horizon)
         constant_width_q = fit_constant_width(cal_p, cal_y_vals, s.alpha)
 
+    # Same histories as the loop below, fitted up front across the job's cores.
+    refits: dict[int, list[float]] = {}
+    workers = _refit_workers()
+    if method in _REFIT_METHODS and workers > 1:
+        full = pd.concat([train_df, cal_df, test_df], ignore_index=True)[["timestamp", "load_mw"]]
+        start = len(train_df) + len(cal_df)
+        todo = [o for o in origins if o + horizon <= n_test]
+        y_hats = _parallel_refits(method, full, [start + o for o in todo], horizon, workers)
+        if y_hats is not None:
+            refits = dict(zip(todo, y_hats))
+
     for o in origins:
         history = pd.concat(
             [
@@ -141,13 +216,13 @@ def rolling_origin_eval(
             all_point.extend(y_hat)
 
         elif method == "ets":
-            y_hat = ets_forecast(history, horizon)
+            y_hat = refits[o] if o in refits else ets_forecast(history, horizon)
 
             all_y_true.extend(y_true_slice)
             all_point.extend(y_hat)
 
         elif method == "prophet":
-            y_hat = prophet_forecast(history, horizon)
+            y_hat = refits[o] if o in refits else prophet_forecast(history, horizon)
 
             all_y_true.extend(y_true_slice)
             all_point.extend(y_hat)
@@ -305,6 +380,12 @@ def _train_panel_once(train_df: pd.DataFrame, horizon: int) -> list:
     return fitted
 
 
+def train_eval_panel(features: pd.DataFrame, horizon: int) -> list:
+    """Train the panel on the train split, to share via run_baseline(trained_panel=...)."""
+    splits = load_splits(get_settings().splits_path)
+    return _train_panel_once(slice_by_split(features, splits, "train"), horizon)
+
+
 def _panel_origin_outputs(
     fitted_panel: list,
     history_df: pd.DataFrame,
@@ -364,10 +445,11 @@ def cuad_interval(
     cal_df: pd.DataFrame,
     test_df: pd.DataFrame,
     horizon: int,
+    fitted_panel: list | None = None,
 ) -> dict[str, Any]:
     """Full CUAD pipeline with correct train-once / calibrate-once design.
 
-    1. Train panel on train_df (once).
+    1. Train panel on train_df (once), unless an already fitted panel is passed.
     2. Predict across cal_df with rolling horizon-matched windows (no re-training).
     3. Fit split-conformal q_hat from calibration residuals.
     4. Run rolling-origin evaluation on test_df using frozen panel + q_hat.
@@ -375,7 +457,8 @@ def cuad_interval(
     s = get_settings()
 
     # Step 1: train panel once
-    fitted_panel = _train_panel_once(train_df, horizon)
+    if fitted_panel is None:
+        fitted_panel = _train_panel_once(train_df, horizon)
 
     # Step 2+3: calibrate
     cal_p, cal_s, cal_y = _calibrate_panel(fitted_panel, cal_df, train_df, horizon)
@@ -409,20 +492,27 @@ def cuad_interval(
 # Public entry point (used by runner.py)
 # ---------------------------------------------------------------------------
 
-def run_baseline(name: str, features: pd.DataFrame, horizon: int = 24) -> dict[str, Any]:
+def run_baseline(
+    name: str,
+    features: pd.DataFrame,
+    horizon: int = 24,
+    *,
+    trained_panel: list | None = None,
+) -> dict[str, Any]:
+    """Evaluate one benchmark method; cuad and constant_width reuse trained_panel if given."""
     s = get_settings()
     splits = load_splits(s.splits_path)
     train_df = slice_by_split(features, splits, "train")
     cal_df = slice_by_split(features, splits, "calibration")
     test_df = slice_by_split(features, splits, "test")
     step = s.eval_roll_step
-    trained_panel = None
 
     if name == "cuad":
-        return cuad_interval(train_df, cal_df, test_df, horizon)
+        return cuad_interval(train_df, cal_df, test_df, horizon, fitted_panel=trained_panel)
 
     if name == "constant_width":
-        trained_panel = _train_panel_once(train_df, horizon)
+        if trained_panel is None:
+            trained_panel = _train_panel_once(train_df, horizon)
         return rolling_origin_eval(
         name,
         features,
