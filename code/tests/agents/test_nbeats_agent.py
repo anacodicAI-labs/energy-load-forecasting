@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from cuad.agents.base import AgentConfig
 from cuad.agents.nbeats_agent import NBEATSAgent
@@ -39,3 +40,14 @@ def test_nbeats_returns_requested_horizon():
     assert len(output.y_hat) == 24
     assert all(np.isfinite(output.y_hat))
     assert output.latency_ms >= 0
+
+
+def test_nbeats_fits_one_step_horizon():
+    pytest.importorskip("neuralforecast")
+    X, y = _fake_series()
+
+    agent = NBEATSAgent()
+    agent.fit(X, y, AgentConfig(horizon=1, hyperparams={"max_steps": 1, "input_size": 48}))
+
+    assert agent.fit_error is None
+    assert len(agent.predict(X, horizon=1).y_hat) == 1
