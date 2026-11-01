@@ -40,10 +40,15 @@ class NBEATSAgent(BaseAgent):
             from neuralforecast import NeuralForecast
             from neuralforecast.models import NBEATS
 
+            # The trend and seasonality stacks need h > 1, so a 1-step
+            # forecast uses the generic (identity) N-BEATS stacks instead.
+            stack_types = ["identity", "trend", "seasonality"] if self.horizon > 1 else ["identity"] * 3
+
             model = NBEATS(
                 h = self.horizon,
                 input_size = input_size,
                 max_steps=max_steps,
+                stack_types=stack_types,
                 random_seed=42,
             )
 
@@ -56,6 +61,7 @@ class NBEATSAgent(BaseAgent):
         except Exception as exc:
             self.nf = None
             self.fit_error = str(exc)
+            print(f"[WARN] N-BEATS fit failed (h={self.horizon}): {exc}")
 
         return self
 
