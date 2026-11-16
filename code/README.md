@@ -182,6 +182,7 @@ cuad-stlf/
 │   ├── raw/                       cached API responses (gitignored)
 │   └── processed/                 features.parquet + splits.json
 │
+├── notebooks/                     interactive walkthroughs (see notebooks/README.md)
 ├── runs/                          per-run audit bundles (gitignored)
 ├── results/                       evaluation outputs (gitignored)
 ├── saved_models/                  persisted agent checkpoints (gitignored)
