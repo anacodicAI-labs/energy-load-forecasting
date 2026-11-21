@@ -21,7 +21,11 @@ def r5_output(state: ForecastState) -> ForecastState:
             "config_hash": state.get("config_hash"),
         },
         "r2_panel": state.get("agent_outputs"),
-        "r3_aggregate": {"point": state.get("point"), "disagreement": state.get("disagreement")},
+        "r3_aggregate": {
+            "point": state.get("point"),
+            "disagreement": state.get("disagreement"),
+            "excluded_agents": state.get("excluded_agents") or {},
+        },
         "r4_calibrate": {
             "q_hat": q_hat,
             "interval": state.get("interval"),

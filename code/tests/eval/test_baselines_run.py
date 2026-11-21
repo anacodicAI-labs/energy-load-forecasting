@@ -68,7 +68,7 @@ def test_calibration_uses_requested_horizon():
             self.prediction = prediction
             self.horizons: list[int] = []
 
-        def predict(self, features: pd.DataFrame, horizon: int) -> AgentOutput:
+        def predict(self, features: pd.DataFrame, horizon: int, future=None) -> AgentOutput:
             self.horizons.append(horizon)
             return AgentOutput(
                 agent=self.name,
@@ -141,6 +141,40 @@ def test_run_evaluation_reuses_predictions_for_dm(monkeypatch, tmp_path):
     assert set(calls.values()) == {1}
 
 
+def test_run_evaluation_reports_pooled_and_aci_variants_without_dm(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from cuad.eval import runner
+
+    features_path = tmp_path / "features.parquet"
+    features_path.touch()
+    settings = SimpleNamespace(features_path=features_path, project_root=tmp_path, data_region="ISO-NE", alpha=0.1, seed=42)
+
+    def fake_run_baseline(name, features, horizon, trained_panel=None) -> dict:
+        raw = {"y_true": [100.0] * horizon, "point": [101.0] * horizon}
+        if name == "cuad":
+            for key in ("lo", "pooled_lo", "aci_lo"):
+                raw[key] = [90.0] * horizon
+            for key in ("hi", "pooled_hi", "aci_hi"):
+                raw[key] = [110.0] * horizon
+        return raw
+
+    monkeypatch.setattr(runner, "get_settings", lambda: settings)
+    monkeypatch.setattr(runner, "BASELINES", ("seasonal_naive", "cuad"))
+    monkeypatch.setattr(runner, "run_baseline", fake_run_baseline)
+    monkeypatch.setattr(runner, "train_eval_panel", lambda features, horizon: [])
+    monkeypatch.setattr(runner.pd, "read_parquet", lambda _: pd.DataFrame())
+
+    rows = runner.run_evaluation(write_table=False)["rows"]
+    h24 = {r["method"]: r for r in rows if r["horizon"] == 24}
+    assert set(h24) == {"seasonal_naive", "cuad", "cuad_pooled", "cuad_aci"}
+    for variant in ("cuad", "cuad_pooled", "cuad_aci"):
+        assert h24[variant]["DM_stat"] is None and h24[variant]["PICP"] == 1.0
+    assert h24["seasonal_naive"]["DM_stat"] is not None
+
+
 def test_run_evaluation_trains_one_panel_per_horizon(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -197,7 +231,7 @@ def test_constant_width_trains_panel_once(monkeypatch):
             self.prediction = prediction
             self.predict_calls = 0
 
-        def predict(self, features: pd.DataFrame, horizon: int) -> AgentOutput:
+        def predict(self, features: pd.DataFrame, horizon: int, future=None) -> AgentOutput:
             self.predict_calls += 1
             return AgentOutput(
                 agent=self.name,

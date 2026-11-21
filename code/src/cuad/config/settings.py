@@ -73,8 +73,14 @@ class Settings(BaseSettings):
     alpha: float = Field(default=0.1, validation_alias="PANELCAST_UNCERTAINTY_ALPHA")
     combine_method: str = Field(default="mean", validation_alias="PANELCAST_UNCERTAINTY_COMBINE")
     spread_metric: str = Field(default="std", validation_alias="PANELCAST_UNCERTAINTY_SPREAD_METRIC")
-    conformal_mode: str = Field(default="split", validation_alias="PANELCAST_UNCERTAINTY_MODE")
+    # per_lead (default, the paper's method): one factor per lead time.
+    # split: one factor pooled over all leads. Also constant / two_sided / aci.
+    conformal_mode: str = Field(default="per_lead", validation_alias="PANELCAST_UNCERTAINTY_MODE")
     aci_gamma: float = Field(default=0.005, validation_alias="PANELCAST_UNCERTAINTY_ACI_GAMMA")
+    # beta, added to the spread in the score and the interval: "median" of the
+    # calibration spreads (default), "p<percentile>" of them, or a number of MW.
+    # Fixed from calibration data, never from test results.
+    spread_beta: str = Field(default="median", validation_alias="PANELCAST_UNCERTAINTY_BETA")
     spread_floor: float = Field(default=1e-3, validation_alias="PANELCAST_UNCERTAINTY_SPREAD_FLOOR")
     two_sided_conformal: bool = Field(default=False, validation_alias="PANELCAST_UNCERTAINTY_TWO_SIDED")
     calibration_max_steps: int = Field(default=50, validation_alias="PANELCAST_UNCERTAINTY_CAL_MAX_STEPS")

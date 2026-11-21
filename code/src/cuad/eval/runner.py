@@ -29,7 +29,10 @@ _METHOD_AGENT: dict[str, str] = {
 }
 
 # Methods that run the whole configured panel rather than one agent.
-_ENSEMBLE_METHODS = frozenset({"cuad", "cuad_aci", "constant_width"})
+_ENSEMBLE_METHODS = frozenset({"cuad", "cuad_pooled", "cuad_aci", "constant_width"})
+
+# Rows that share CUAD's point forecast (only the interval differs): no DM test.
+_CUAD_VARIANTS = ("cuad", "cuad_pooled", "cuad_aci")
 
 
 def _n_predictors(method: str, features: pd.DataFrame) -> int:
@@ -143,12 +146,16 @@ def run_evaluation(*, write_table: bool = True) -> dict:
                 raw_by_method[name] = raw
                 row = evaluate(name, horizon=h, raw=raw)
                 horizon_rows.append(row)
-                if name == "cuad" and "aci_lo" in raw:
-                    # Same CUAD forecasts, ACI intervals instead of split conformal.
-                    aci_raw = {"y_true": raw["y_true"], "point": raw["point"],
-                               "lo": raw["aci_lo"], "hi": raw["aci_hi"]}
-                    raw_by_method["cuad_aci"] = aci_raw
-                    horizon_rows.append(evaluate("cuad_aci", horizon=h, raw=aci_raw))
+                if name == "cuad":
+                    # Same CUAD forecasts, other intervals: one pooled factor
+                    # instead of one per lead (cuad_pooled), and ACI (cuad_aci).
+                    for variant, key in (("cuad_pooled", "pooled"), ("cuad_aci", "aci")):
+                        if f"{key}_lo" not in raw:
+                            continue
+                        v_raw = {"y_true": raw["y_true"], "point": raw["point"],
+                                 "lo": raw[f"{key}_lo"], "hi": raw[f"{key}_hi"]}
+                        raw_by_method[variant] = v_raw
+                        horizon_rows.append(evaluate(variant, horizon=h, raw=v_raw))
             except Exception as e:
                 print(f"Error evaluating {name} at horizon {h}: {e}")
                 
@@ -161,7 +168,7 @@ def run_evaluation(*, write_table: bool = True) -> dict:
                 y_true = cuad_raw["y_true"]
                 
                 for row in horizon_rows:
-                    if row["method"] in ("cuad", "cuad_aci"):  # same point forecast
+                    if row["method"] in _CUAD_VARIANTS:  # same point forecast
                         row["DM_p_value"] = None
                         row["DM_stat"] = None
                         continue

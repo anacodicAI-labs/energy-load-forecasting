@@ -59,17 +59,17 @@ class QuantileAgent(BaseAgent):
         cols = [c for c in self.cols if c in row_df.columns]
         return float(self.model_high.predict(row_df[cols])[0])
 
-    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
+    def predict(self, X: pd.DataFrame, horizon: int, future: pd.DataFrame | None = None) -> AgentOutput:
         t0 = time.perf_counter()
         hist = X["load_mw"] if "load_mw" in X.columns else self.history
         y_hat = self._recursive_multi_step(
-            X, horizon, self._predict_mid, history=hist
+            X, horizon, self._predict_mid, history=hist, future=future
         )
         q_low_seq = self._recursive_multi_step(
-            X, horizon, self._predict_low, history=hist
+            X, horizon, self._predict_low, history=hist, future=future
         )
         q_high_seq = self._recursive_multi_step(
-            X, horizon, self._predict_high, history=hist
+            X, horizon, self._predict_high, history=hist, future=future
         )
 
         return AgentOutput(
