@@ -10,7 +10,7 @@ from cuad.agents.base import FEATURE_COLS
 from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
 from cuad.config.settings import get_settings
 from cuad.eval.forecast_store import generate_forecasts, hardware_summary, load_forecasts
-from cuad.eval.metrics import bootstrap_ci, energy_score, mape, picp, pinaw, point_metrics, winkler
+from cuad.eval.metrics import bootstrap_ci, energy_score, mape, picp, pinaw, pinball, point_metrics, sharpness, winkler
 from cuad.eval.results import write_results
 from cuad.eval.store_eval import evaluate_store
 
@@ -87,11 +87,15 @@ def score_row(
         lo, hi = raw["lo"], raw["hi"]
         row["PICP"] = picp(y_true, lo, hi)
         row["PINAW"] = pinaw(y_true, lo, hi)
+        row["Width_MW"] = sharpness(lo, hi)  # mean hi - lo, in MW
         row["Winkler"] = winkler(y_true, lo, hi, alpha=alpha)
+        # Pinball loss of the two endpoints as the alpha/2 and 1 - alpha/2
+        # quantiles, averaged (MW); the multi-quantile literature's score.
+        row["Pinball"] = (pinball(y_true, lo, tau=alpha / 2) + pinball(y_true, hi, tau=1 - alpha / 2)) / 2
         row["Energy_Score"] = energy_score(y_true, lo, hi)
         row["PICP_CI_lower"], row["PICP_CI_upper"] = bootstrap_ci(picp, [y_true, lo, hi], horizon=horizon, seed=seed)
     else:
-        for key in ("PICP", "PINAW", "Winkler", "Energy_Score", "PICP_CI_lower", "PICP_CI_upper"):
+        for key in ("PICP", "PINAW", "Width_MW", "Winkler", "Pinball", "Energy_Score", "PICP_CI_lower", "PICP_CI_upper"):
             row[key] = None
     return row
 

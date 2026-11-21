@@ -339,12 +339,28 @@ The benchmark is two steps. `python main.py forecast` trains the panel **once** 
 `h<H>.meta.json` records the panel, fit times, origins, splits, settings, hardware and git commit.
 
 Everything after that reads only the store (`cuad/eval/store_eval.py`):
-- the benchmark rows (`<model>_alone` for each panel member, the baselines, `constant_width`, `cuad`, `cuad_pooled`, `cuad_aci`) and their DM tests
+- the benchmark rows (`<model>_alone` for each panel member, the baselines, and the interval methods in the table below) and their DM tests
 - CUAD's β and per-lead factors
 - exclusions and cost
 - both ablations
 
 So re-scoring needs no data and no training. `tests/store/test_store_equivalence.py` checks that the store path reproduces the per-method path (`eval.baselines.run_baseline`) to 1e-9.
+
+Interval methods in the benchmark (paper Table 3). Every row except `cqr` is built around CUAD's own point forecast, so those rows carry no DM test:
+
+| Row | Interval | What it isolates |
+|---|---|---|
+| `cuad` | point ± q̂_h·(spread + β), one factor per lead | the method |
+| `cuad_pooled` | one factor for all leads | the value of per-lead calibration |
+| `cuad_aci` | adaptive conformal per lead | drift |
+| `raw_spread` | point ± z₁₋α/₂·spread, uncalibrated | whether raw disagreement is calibrated on its own |
+| `constant_width_lead` | point ± q̂_h, from \|y − point\| per lead | the value of disagreement, with per-lead calibration held fixed |
+| `volatility_scaled` | CUAD with the spread replaced by the 24 h load volatility at issue time | whether disagreement adds anything beyond recent volatility (RQ1) |
+| `constant_width` | point ± q̂, pooled | the simplest conformal interval |
+| `cqr` | conformalized quantile regression on the `quantile` member's 5 % / 95 % LightGBM bands, per lead | an external conformal method (Romano et al. 2019) |
+| `quantile_alone` | that member's own bands, uncalibrated | — |
+
+Interval rows also report `Width_MW` (mean hi − lo) and `Pinball` (the endpoints' α/2 and 1 − α/2 pinball losses, averaged). `eval --ablation` adds `ablation_design.json` (paper Table 4), changing one choice from the default at a time: spread = IQR or range, β = 0 or the 10th percentile, and pooled factor.
 
 A baseline that fails (missing package, or every forecast a fallback) is left out, and its reason is kept in `baseline_errors`. A panel member unusable at every calibration origin stops `forecast` before the test split.
 

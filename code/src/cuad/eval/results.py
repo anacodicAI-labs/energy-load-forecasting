@@ -8,8 +8,9 @@ from cuad.config.settings import get_settings
 DM_NOTE = (
     "DM stat: Diebold-Mariano test of CUAD against that row's method (MAE loss, "
     "HLN-corrected, at the row's horizon). Positive means CUAD's errors are larger, "
-    "negative means CUAD is more accurate. cuad (one conformal factor per lead time), cuad_pooled "
-    "(one factor for all leads) and cuad_aci share one point forecast, so they have no DM test."
+    "negative means CUAD is more accurate. Rows that only change the interval around CUAD's own "
+    "point forecast (cuad, cuad_pooled, cuad_aci, constant_width, constant_width_lead, raw_spread, "
+    "volatility_scaled) have no DM test."
 )
 
 
