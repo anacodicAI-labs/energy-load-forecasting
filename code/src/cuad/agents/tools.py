@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from cuad.config.settings import get_settings
-from cuad.agents.base import AgentConfig, BaseAgent, FEATURE_COLS
+from cuad.agents.base import EXOGENOUS_COLS, AgentConfig, BaseAgent, FEATURE_COLS
 from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
 from cuad.data.schemas import AgentOutput
 
@@ -55,17 +55,30 @@ def predict_context(features: pd.DataFrame) -> pd.DataFrame:
     return features[cols].dropna()
 
 
+def future_context(rows: pd.DataFrame) -> pd.DataFrame:
+    """The forecast hours' known inputs: EXOGENOUS_COLS only, in time order.
+
+    Weather, calendar and Fourier columns of the hours being forecast. Load and
+    every load-derived column are dropped, so nothing about the load being
+    forecast can reach an agent. Rows are kept even if a value is missing (the
+    recursion then holds the last observed value), so position h is lead h + 1.
+    """
+    cols = [c for c in EXOGENOUS_COLS if c in rows.columns]
+    return rows[cols].reset_index(drop=True)
+
+
 def _fit_predict_one(
     agent_name: str,
     features: pd.DataFrame,
     train_df: pd.DataFrame,
     horizon: int,
+    future: pd.DataFrame | None = None,
 ) -> AgentOutput:
     t0 = time.perf_counter()
     print(f"[agent] {agent_name:20s} → fitting on {len(train_df)} rows ...", flush=True)
     try:
         agent = fit_agent(agent_name, train_df, horizon)
-        result = agent.predict(predict_context(features), horizon)
+        result = agent.predict(predict_context(features), horizon, future=future)
         elapsed = time.perf_counter() - t0
         print(f"[agent] {agent_name:20s} ✓ done  ({elapsed:.1f}s)", flush=True)
         return result
@@ -100,7 +113,14 @@ def run_panel(
     *,
     parallel: bool = False,
     agent_names: list[str] | None = None,
+    future: pd.DataFrame | None = None,
 ) -> list[AgentOutput]:
+    """Fit every panel agent on train_df and forecast the hours after ``features``.
+
+    ``future`` is ``future_context`` of the forecast hours, if they are known.
+    A failing agent returns a flat line flagged with meta["error"]; R3 excludes
+    such outputs, and it raises if fewer than two usable forecasts remain.
+    """
     if agent_names is not None:
         names = agent_names
     else:
@@ -113,14 +133,14 @@ def run_panel(
         outputs: list[AgentOutput | None] = [None] * len(names)
         with ThreadPoolExecutor(max_workers=len(names)) as pool:
             futs = {
-                pool.submit(_fit_predict_one, n, features, train_df, horizon): i
+                pool.submit(_fit_predict_one, n, features, train_df, horizon, future): i
                 for i, n in enumerate(names)
             }
             for fut in as_completed(futs):
                 idx = futs[fut]
                 outputs[idx] = fut.result()
         return [o for o in outputs if o is not None]
-    outputs = [_fit_predict_one(n, features, train_df, horizon) for n in names]
+    outputs = [_fit_predict_one(n, features, train_df, horizon, future) for n in names]
     ok = [o for o in outputs if "error" not in o.meta]
     if len(ok) < 2:
         raise RuntimeError(f"Panel needs ≥2 agents; only {len(ok)} succeeded")

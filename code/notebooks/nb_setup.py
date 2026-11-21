@@ -248,12 +248,12 @@ def env_report() -> list[dict[str, Any]]:
 _DEPENDENCIES = (
     # module, what needs it, what happens without it
     ("lightgbm", "lightgbm, quantile agents", "ImportError at fit"),
-    ("statsmodels", "sarima, ets agents + ets baseline", "agents fall back to repeating the last 24 h"),
-    ("prophet", "prophet agent + baseline", "agent falls back to last 24 h; baseline errors"),
-    ("torch", "lstm agent", "lstm falls back to seasonal naive (meta.backend='ar_fallback')"),
+    ("statsmodels", "sarima, ets agents + ets baseline", "agents repeat the last 24 h, flagged meta.fallback (excluded from the panel)"),
+    ("prophet", "prophet agent + baseline", "agent repeats the last 24 h (flagged fallback); baseline errors"),
+    ("torch", "lstm agent", "seasonal naive, flagged meta.fallback: excluded; the benchmark stops if it never works"),
     ("neuralforecast", "nbeats baseline", "falls back to seasonal naive, prints [WARN]"),
-    ("chronos", "foundation_ts agent", "STUB: a hard-coded decaying curve (meta.stub=True)"),
-    ("xgboost", "xgboost agent", "silently fits LightGBM instead"),
+    ("chronos", "foundation_ts agent", "STUB curve (meta.stub=True): excluded; the benchmark stops if it never works"),
+    ("xgboost", "xgboost agent", "fits LightGBM, flagged meta.fallback: excluded, so the panel loses a member"),
     ("langgraph", "run_pipeline (R1-R5 graph)", "pipeline cannot run"),
     ("fastapi", "REST API", "API cannot be imported"),
     ("httpx", "FastAPI TestClient in notebook 04", "API cells skip"),
@@ -329,13 +329,15 @@ def panel_warnings(s=None) -> list[str]:
     out: list[str] = []
     if "foundation_ts" in panel and s.foundation_enabled and not _has("chronos"):
         out.append(
-            "foundation_ts is in the panel but chronos is not installed: it contributes a hard-coded "
-            "decaying curve (meta.stub=True) to the mean AND the disagreement signal."
+            "foundation_ts is in the panel but chronos is not installed: its output is a stub curve, "
+            "excluded from the panel, and the benchmark (cuad_interval) stops because it is never usable."
         )
     if "lstm" in panel and not _has("torch"):
-        out.append("lstm is in the panel but torch is missing: it silently becomes seasonal naive.")
+        out.append("lstm is in the panel but torch is missing: it returns a flagged seasonal-naive fallback, "
+                   "excluded from the panel; the benchmark stops.")
     if "xgboost" in panel and not _has("xgboost"):
-        out.append("xgboost is in the panel but not installed: it silently fits LightGBM, duplicating that member.")
+        out.append("xgboost is in the panel but not installed: its LightGBM stand-in is flagged and excluded, "
+                   "so the panel is one member short; the benchmark stops.")
     for name in sorted(_IGNORES_CONTEXT & set(panel)):
         out.append(
             f"{name} is in the panel: its predict() ignores the context it is given, so every origin "

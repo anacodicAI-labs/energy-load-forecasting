@@ -84,8 +84,11 @@ like.
 `nb_setup.panel_warnings()` (notebook 00) checks for each of these:
 
 * `foundation_ts` without `chronos` is a hard-coded decaying line
-  (`meta.stub=True`). It still moves the panel mean and inflates the spread. The
-  code default panel includes it, so the notebooks override the panel.
+  (`meta.stub=True`). Stub, error and fallback outputs are excluded from the
+  panel mean and spread, and the benchmark stops if a member is never usable,
+  so a panel that lists it without Chronos installed fails rather than
+  scoring three models as seven. The code default panel includes it, so the
+  notebooks override the panel.
 * `ets` / `prophet` agents ignore the context they are given and always forecast
   the hours after training. The benchmark's `ets` / `prophet` rows refit per
   origin and are unaffected. Keep them out of `PANELCAST_AGENTS_PANEL`.

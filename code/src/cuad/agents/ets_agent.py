@@ -51,7 +51,7 @@ class ETSAgent(BaseAgent):
 
         return self
 
-    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
+    def predict(self, X: pd.DataFrame, horizon: int, future: pd.DataFrame | None = None) -> AgentOutput:
         t0 = time.perf_counter()
 
         if self.model_res is not None:
@@ -87,4 +87,5 @@ class ETSAgent(BaseAgent):
             y_hat=y_hat,
             latency_ms=self._latency_ms(t0),
             cost_usd=None,
+            meta={"fallback": "last 24 h repeated (ETS not fitted)"},
         )

@@ -193,17 +193,19 @@ cuad-stlf/
 
 ## Model Panel (Agents)
 
-All agents implement a common [`BaseAgent`](src/cuad/agents/base.py) interface with `fit(X, y, cfg)` and `predict(X, horizon)` methods and can be serialised / resumed with `save()` / `load()`.
+All agents implement a common [`BaseAgent`](src/cuad/agents/base.py) interface with `fit(X, y, cfg)` and `predict(X, horizon, future=None)` methods and can be serialised / resumed with `save()` / `load()`. `future` holds the forecast hours' weather and calendar rows (see [Forecast protocol](#forecast-protocol)).
 
 | Agent | Key | Notes |
 |-------|-----|-------|
 | Ridge Regression | `ridge` | L2-regularised linear baseline; always available |
 | LightGBM | `lightgbm` | Gradient-boosted trees; fast, strong default |
-| XGBoost | `xgboost` | Alternative GBDT; optional panel member |
-| LSTM | `lstm` | Sequence model with 168 h lookback; requires `torch` |
-| SARIMA | `sarima` | Seasonal ARIMA via statsmodels |
-| Quantile Regression | `quantile` | Scikit-learn `QuantileRegressor` |
-| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model |
+| XGBoost | `xgboost` | Alternative GBDT; requires the `xgboost` package |
+| LSTM | `lstm` | Univariate sequence model with 168 h lookback; requires `torch` |
+| SARIMA | `sarima` | Univariate seasonal ARIMA via statsmodels |
+| Quantile | `quantile` | LightGBM with a quantile loss (median + 5 % / 95 %) |
+| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model (`chronos-t5-tiny`), univariate |
+
+An agent whose backend is missing does not silently become something else in the panel. Its output is flagged `meta.stub` (Chronos placeholder), `meta.fallback` (SARIMA/LSTM seasonal naive, XGBoost→LightGBM) or `meta.error`, and every flagged output is **excluded** from the point forecast and the disagreement for that origin (`uncertainty.aggregate.degraded_reason`). At least two usable forecasts are required. The benchmark records how often each member was excluded (`exclusions` in the CUAD result), and it stops if a member is unusable at every calibration origin.
 
 Default panel (from `.env`): `ridge, lightgbm, lstm, foundation_ts`
 
@@ -263,26 +265,40 @@ Two caveats that remain open:
 
 A feature table built before `solar_wm2` existed stays usable — every consumer selects `[c for c in FEATURE_COLS if c in X.columns]`, so the column is skipped rather than fatal. Re-run `python main.py build-data` to pick it up.
 
+### Forecast protocol
+
+A forecast issued at origin *t* for the next *H* hours gets:
+
+- **context**: the 168 hours before *t*, features plus observed load
+- **future rows**: the *H* forecast hours' weather, calendar and Fourier features (`EXOGENOUS_COLS`). The weather is the **observed** weather, i.e. a perfect weather forecast. That's the usual benchmark protocol, and it keeps weather-forecast error out of the uncertainty being measured. Operational use would put numerical weather predictions here, and the intervals would widen.
+
+Exogenous agents forecast recursively. Each hour's load lags, rolling statistics and differences come from past load plus the agent's own earlier predictions, **never** from the future rows: `future_context()` drops every load-derived column, and the recursion only reads `EXOGENOUS_COLS`. Univariate agents (LSTM, SARIMA, Chronos) ignore the future rows. A call without future rows (e.g. `agents.tools.forecast`) holds weather at the last observed hour and advances only the hour.
+
 ---
 
 ## Uncertainty & Conformal Calibration
 
-Inter-agent disagreement (standard deviation of panel predictions) is used as the spread signal `s`. The calibration split determines a scalar `q̂` such that the resulting prediction interval achieves the target coverage `1 - α`.
+Inter-agent disagreement (standard deviation of panel predictions) is used as the spread signal `s`. A floor `β` is added to it, so hours on which the models happen to agree cannot produce a near-zero scale. `β` is the median calibration spread by default (`PANELCAST_UNCERTAINTY_BETA`), fixed from calibration data only.
 
-Three conformal modes are available via `PANELCAST_UNCERTAINTY_MODE`:
+On the calibration split, every (origin, lead time `h`) gets the score `r = |y − ŷ| / (s + β)`. The default mode fits one factor per lead time: `q̂_h` is the `⌈(n_h+1)(1−α)⌉`-th smallest of lead `h`'s scores. At test time the interval is
+
+`[ŷ − q̂_h·(s + β),  ŷ + q̂_h·(s + β)]`
+
+so coverage holds at each lead time, not only on average over the horizon.
+
+Modes via `PANELCAST_UNCERTAINTY_MODE`:
 
 | Mode | Description |
 |------|-------------|
-| `split` | Standard split conformal — normalised residual quantile on cal split |
-| `constant` | Constant-width interval — absolute residual quantile |
-| `two_sided` | Asymmetric lower/upper conformal quantiles |
+| `per_lead` | **Default.** Split conformal, one factor per lead time |
+| `split` | Split conformal, one factor pooled over all lead times |
+| `constant` | Constant-width interval — absolute residual quantile, no spread |
+| `two_sided` | Separate lower/upper factors (pooled) |
 | `aci` | Adaptive Conformal Inference — online α adaptation via step size `gamma` |
 
-At test time the interval is: `[point − q̂·spread, point + q̂·spread]`
+All spread-scaled modes use the same `β`. Default: `alpha=0.1` (90% prediction interval).
 
-Default: `alpha=0.1` (90% prediction interval), `mode=split`.
-
-The mode applies to the live pipeline (`main.py run`, the API and MCP). The benchmark (`main.py eval`) reports both on the same panel forecasts: `cuad` (split conformal) and `cuad_aci` (ACI warmed up on the calibration split, one stream per lead time, each hour used only once it has been observed).
+The mode applies to the live pipeline (`main.py run`, the API and MCP). The benchmark (`main.py eval`) reports three intervals on the same panel forecasts: `cuad` (per lead time), `cuad_pooled` (one factor for all leads) and `cuad_aci` (ACI warmed up on the calibration split, one stream per lead time, each hour used only once it has been observed).
 
 ---
 
@@ -361,7 +377,8 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `PANELCAST_AGENTS_USE_TUNED_PARAMS` | `false` | Load params from `results/best_params.json` |
 | `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |
 | `PANELCAST_UNCERTAINTY_ALPHA` | `0.1` | Miscoverage rate (0.1 → 90% PI) |
-| `PANELCAST_UNCERTAINTY_MODE` | `split` | `split` / `constant` / `aci` |
+| `PANELCAST_UNCERTAINTY_MODE` | `per_lead` | `per_lead` / `split` / `constant` / `two_sided` / `aci` |
+| `PANELCAST_UNCERTAINTY_BETA` | `median` | Spread floor β: `median` / `p<percentile>` of calibration spreads, or MW |
 | `PANELCAST_UNCERTAINTY_ACI_GAMMA` | `0.005` | ACI step size |
 | `PANELCAST_CV_N_FOLDS` | `5` | Walk-forward CV folds |
 | `PANELCAST_CV_TUNE_METRIC` | `MAPE` | Tuning objective: `MAPE` / `RMSE` / `MAE` |
