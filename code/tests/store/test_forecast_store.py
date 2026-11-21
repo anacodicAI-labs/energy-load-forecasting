@@ -111,8 +111,9 @@ def test_run_evaluation_generates_one_store_per_horizon(built, monkeypatch):
     payload = runner.run_evaluation(write_table=False)
     assert calls == [H]
     rows = payload["rows"]
-    # every method is scored on the same hours, so every row has DM against CUAD or is a CUAD variant
-    assert all((r["DM_stat"] is None) == (r["method"] in ("cuad", "cuad_pooled", "cuad_aci")) for r in rows)
+    # every method is scored on the same hours: a row has a DM test against
+    # CUAD unless it shares CUAD's point forecast
+    assert all((r["DM_stat"] is None) == (r["method"] in store_eval.SAME_POINT) for r in rows)
 
 
 def test_run_evaluation_from_store_never_trains(built, monkeypatch):

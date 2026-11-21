@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
             import json
             from cuad.eval.forecast_store import generate_forecasts, load_forecasts
             from cuad.eval.runner import forecasts_dir
-            from cuad.eval.store_eval import agent_ablation, conformal_ablation
+            from cuad.eval.store_eval import agent_ablation, conformal_ablation, design_ablation
 
             # Ablations re-score the 24 h forecast store; they never retrain.
             try:
@@ -111,13 +111,14 @@ def main(argv: list[str] | None = None) -> int:
             agent_res = agent_ablation(store, meta, s)
             print("Running Conformal Mode Ablation Study...")
             conf_res = conformal_ablation(store, meta, s)
+            print("Running Design Ablation (spread measure, floor, pooling)...")
+            design_res = design_ablation(store, meta, s)
 
             ablation_dir = s.results_dir
             ablation_dir.mkdir(parents=True, exist_ok=True)
-            with open(ablation_dir / "ablation_agent.json", "w", encoding="utf-8") as f:
-                json.dump(agent_res, f, indent=2)
-            with open(ablation_dir / "ablation_conformal.json", "w", encoding="utf-8") as f:
-                json.dump(conf_res, f, indent=2)
+            for name, res in (("ablation_agent", agent_res), ("ablation_conformal", conf_res), ("ablation_design", design_res)):
+                with open(ablation_dir / f"{name}.json", "w", encoding="utf-8") as f:
+                    json.dump(res, f, indent=2)
                 
             print("\n### Agent Ablation Results ###")
             print("| Variant | MAPE | R2 | PICP | PINAW | Winkler |")
@@ -130,7 +131,14 @@ def main(argv: list[str] | None = None) -> int:
             print("|---|---|---|---|")
             for r in conf_res["results"]:
                 print(f"| {r['Mode']} | {r['PICP']:.3f} | {r['PINAW']:.3f} | {r['Winkler']:.2f} |")
-                
+
+            print("\n### Design Ablation Results (paper Table 4) ###")
+            print("| Variant | PICP | Width MW | Winkler | beta MW | q_hat range |")
+            print("|---|---|---|---|---|---|")
+            for r in design_res["results"]:
+                print(f"| {r['Variant']} | {r['PICP']:.3f} | {r['Width_MW']:.0f} | {r['Winkler']:.2f} | "
+                      f"{r['beta']:.0f} | {r['q_hat_min']:.2f}-{r['q_hat_max']:.2f} |")
+
             print(f"\nSaved JSON results to {ablation_dir}/")
             return 0
             
