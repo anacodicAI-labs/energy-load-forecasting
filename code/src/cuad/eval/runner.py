@@ -120,10 +120,37 @@ def evaluate(
     return row
 
 
+def hardware_summary() -> dict:
+    """Where the benchmark ran (paper Table 5): platform, cores, GPU."""
+    import os
+    import platform
+
+    info = {
+        "platform": platform.platform(),
+        "processor": platform.processor() or platform.machine(),
+        "cpu_count": os.cpu_count(),
+        "nslots": os.environ.get("NSLOTS"),  # cores granted by SGE (-pe omp N)
+        "gpu": None,
+    }
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            info["gpu"] = torch.cuda.get_device_name(0)
+    except ImportError:
+        pass
+    return info
+
+
+# Per-horizon CUAD facts that are not metrics, saved under "cuad_details".
+_CUAD_DETAIL_KEYS = ("agents", "beta", "q_hat_by_lead", "pooled_q_hat", "exclusions", "cost", "origins")
+
+
 def run_evaluation(*, write_table: bool = True) -> dict:
     s = get_settings()
-    horizons = [1, 4, 12, 24, 48]
+    horizons = s.eval_horizon_list()
     all_rows = []
+    cuad_details: dict[str, dict] = {}
     # Check that feature data exists
     if not s.features_path.is_file():
         from cuad.data.feature_builder import build_dataset
@@ -147,6 +174,7 @@ def run_evaluation(*, write_table: bool = True) -> dict:
                 row = evaluate(name, horizon=h, raw=raw)
                 horizon_rows.append(row)
                 if name == "cuad":
+                    cuad_details[str(h)] = {k: raw[k] for k in _CUAD_DETAIL_KEYS if k in raw}
                     # Same CUAD forecasts, other intervals: one pooled factor
                     # instead of one per lead (cuad_pooled), and ACI (cuad_aci).
                     for variant, key in (("cuad_pooled", "pooled"), ("cuad_aci", "aci")):
@@ -187,7 +215,12 @@ def run_evaluation(*, write_table: bool = True) -> dict:
                 
         all_rows.extend(horizon_rows)
         
-    payload = {"dataset": s.data_region, "rows": all_rows}
+    payload = {
+        "dataset": s.data_region,
+        "rows": all_rows,
+        "cuad_details": cuad_details,
+        "hardware": hardware_summary(),
+    }
     out = s.project_root / "results" / "cuad_metrics.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")

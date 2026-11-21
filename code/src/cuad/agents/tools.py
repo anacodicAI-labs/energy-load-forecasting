@@ -40,7 +40,9 @@ def fit_agent(agent_name: str, train_df: pd.DataFrame, horizon: int) -> BaseAgen
     agent = create_agent(agent_name, hyperparams=hp, settings=s)
     cols = [c for c in FEATURE_COLS if c in train_df.columns]
     cfg = AgentConfig(horizon=horizon, hyperparams=hp)
+    t0 = time.perf_counter()
     agent.fit(train_df[cols + ["load_mw"]].dropna(), train_df["load_mw"].dropna(), cfg)
+    agent.fit_seconds = time.perf_counter() - t0  # training cost (paper Table 5)
     return agent
 
 

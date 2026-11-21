@@ -108,6 +108,7 @@ def test_run_evaluation_reuses_predictions_for_dm(monkeypatch, tmp_path):
         data_region="ISO-NE",
         alpha=0.1,
         seed=42,
+        eval_horizon_list=lambda: [1, 4, 12, 24, 48],
     )
     calls: dict[tuple[str, int], int] = {}
 
@@ -150,7 +151,8 @@ def test_run_evaluation_reports_pooled_and_aci_variants_without_dm(monkeypatch, 
 
     features_path = tmp_path / "features.parquet"
     features_path.touch()
-    settings = SimpleNamespace(features_path=features_path, project_root=tmp_path, data_region="ISO-NE", alpha=0.1, seed=42)
+    settings = SimpleNamespace(features_path=features_path, project_root=tmp_path, data_region="ISO-NE", alpha=0.1, seed=42,
+                               eval_horizon_list=lambda: [1, 4, 12, 24, 48])
 
     def fake_run_baseline(name, features, horizon, trained_panel=None) -> dict:
         raw = {"y_true": [100.0] * horizon, "point": [101.0] * horizon}
@@ -167,7 +169,10 @@ def test_run_evaluation_reports_pooled_and_aci_variants_without_dm(monkeypatch, 
     monkeypatch.setattr(runner, "train_eval_panel", lambda features, horizon: [])
     monkeypatch.setattr(runner.pd, "read_parquet", lambda _: pd.DataFrame())
 
-    rows = runner.run_evaluation(write_table=False)["rows"]
+    payload = runner.run_evaluation(write_table=False)
+    assert set(payload["cuad_details"]) == {"1", "4", "12", "24", "48"}
+    assert "cpu_count" in payload["hardware"]
+    rows = payload["rows"]
     h24 = {r["method"]: r for r in rows if r["horizon"] == 24}
     assert set(h24) == {"seasonal_naive", "cuad", "cuad_pooled", "cuad_aci"}
     for variant in ("cuad", "cuad_pooled", "cuad_aci"):
@@ -190,6 +195,7 @@ def test_run_evaluation_trains_one_panel_per_horizon(monkeypatch, tmp_path):
         data_region="ISO-NE",
         alpha=0.1,
         seed=42,
+        eval_horizon_list=lambda: [1, 4, 12, 24, 48],
     )
     trained: list[int] = []
     received: dict[tuple[str, int], object] = {}
@@ -255,6 +261,7 @@ def test_constant_width_trains_panel_once(monkeypatch):
         combine_method="mean",
         spread_metric="std",
         alpha=0.1,
+        origin_hour=lambda: None,
     )
     train_calls = []
 
