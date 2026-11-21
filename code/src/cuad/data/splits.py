@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import json
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
 from cuad.data.schemas import SplitSpec, SplitWindow
+from cuad.data.sources.calendar import LOCAL_TZ
 
 
 def make_temporal_splits(
@@ -31,6 +32,58 @@ def make_temporal_splits(
         train=win(0, i1),
         calibration=win(i1, i2),
         test=win(i2, n),
+        leakage_audit="passed",
+        config_hash=config_hash,
+    )
+
+
+def make_calendar_splits(
+    features: pd.DataFrame,
+    cal_start: date,
+    test_start: date,
+    region: str,
+    config_hash: str,
+    *,
+    tz: str = LOCAL_TZ,
+) -> SplitSpec:
+    """Split on local-midnight boundaries: train | calibration | test.
+
+    Train is every hour before ``cal_start``, calibration runs from
+    ``cal_start`` up to ``test_start``, and test is ``test_start`` onwards.
+    Boundaries are midnight in ``tz`` (US/Eastern), so "the 2024 test year"
+    means the New England calendar year, not the UTC one (which would start at
+    19:00 local on 31 December). Raises if any split comes out empty, which is
+    what a short ``--days`` build does to the default boundaries.
+    """
+    if cal_start >= test_start:
+        raise ValueError(f"cal_start ({cal_start}) must be before test_start ({test_start})")
+    ts = pd.to_datetime(features["timestamp"], utc=True)
+    b_cal = pd.Timestamp(cal_start).tz_localize(tz).tz_convert("UTC")
+    b_test = pd.Timestamp(test_start).tz_localize(tz).tz_convert("UTC")
+    masks = {
+        "train": ts < b_cal,
+        "calibration": (ts >= b_cal) & (ts < b_test),
+        "test": ts >= b_test,
+    }
+    for name, mask in masks.items():
+        if not mask.any():
+            raise ValueError(
+                f"calendar split '{name}' is empty: data covers {ts.min()} .. {ts.max()}, "
+                f"boundaries are cal_start={cal_start}, test_start={test_start} ({tz}). "
+                "Widen the date range, move PANELCAST_DATA_CAL_START / PANELCAST_DATA_TEST_START, "
+                "or set PANELCAST_DATA_SPLIT_MODE=fraction for a short --days build."
+            )
+
+    def win(mask: pd.Series) -> SplitWindow:
+        sel = ts[mask]
+        return SplitWindow(start=sel.min().isoformat(), end=sel.max().isoformat())
+
+    return SplitSpec(
+        region=region,
+        train=win(masks["train"]),
+        calibration=win(masks["calibration"]),
+        test=win(masks["test"]),
+        rule=f"calendar_{tz.replace('/', '_')}_midnight_no_shuffle",
         leakage_audit="passed",
         config_hash=config_hash,
     )

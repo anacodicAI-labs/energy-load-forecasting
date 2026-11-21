@@ -225,9 +225,11 @@ Features are built in [`feature_builder.py`](src/cuad/data/feature_builder.py) f
 | **Calendar** | `hour`, `dow`, `month`, `is_holiday`, `is_weekend` |
 | **Fourier time** | `sin_hour`, `cos_hour`, `sin_dow`, `cos_dow`, `sin_month`, `cos_month` |
 | **Interaction** | `temp_x_hour` |
-| **Event flag** | `holiday`, `heatwave` (temp ≥ 95th pct), `storm` (precip > 5 mm), `normal` |
+| **Regime label** (`event_flag`, reporting only) | `holiday` (federal holiday ± 1 day), `heatwave` (daily max ≥ train-split 95th pct, 2+ days), `cold_snap` (daily min ≤ train-split 5th pct, 2+ days), otherwise normal |
 
-Data splits: **70% train / 15% calibration / 15% test** (configurable). Splits are strictly temporal (no shuffling).
+Study period: **2019-01-01 → 2024-12-31** (`PANELCAST_DATA_START` / `_END`). Data splits are strictly temporal (no shuffling). The default `PANELCAST_DATA_SPLIT_MODE=calendar` cuts at US/Eastern midnight: **train 2019–2022, calibrate 2023, test 2024** (`PANELCAST_DATA_CAL_START` / `_TEST_START`). `split_mode=fraction` restores the 70 / 15 / 15 row split (`PANELCAST_DATA_TRAIN_FRAC` / `_CAL_FRAC`), which a short `--days` build needs. The regime thresholds are fitted on the train split only and saved in `splits.json` as `regime_thresholds`.
+
+ISO-NE load is downloaded one calendar year at a time and each year is cached (`data/raw/iso_ne/load_<first>_<last>.csv`), so an interrupted pull resumes and an older cache file that covers a year is reused. A year with any failed day is not cached, so the next run retries it.
 
 ### Weather provenance
 
@@ -315,7 +317,8 @@ The mode applies to the live pipeline (`main.py run`, the API and MCP). The benc
 | Command | Description |
 |---------|-------------|
 | `python main.py build-data` | Fetch/load raw data, build `features.parquet` + `splits.json` |
-| `python main.py build-data --days 365` | Limit to last N days |
+| `python main.py build-data --start 2019-01-01 --end 2024-12-31` | Explicit date range (default: the study period from settings) |
+| `PANELCAST_DATA_SPLIT_MODE=fraction python main.py build-data --days 365` | Last N days, split 70 / 15 / 15 |
 | `python main.py run` | Full R1→R5 pipeline (default: ISO-NE, 24 h horizon) |
 | `python main.py run --region PJM --horizon 48` | Custom region & horizon |
 | `python main.py run --dry-run` | Validate wiring without forecasting |
@@ -349,8 +352,11 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING` | `true` | Demo mode fallback |
 | `PANELCAST_DATA_WEATHER_STATION` | `BOS` | ICAO / station code |
 | `PANELCAST_DATA_LAGS` | `24,48,168` | Comma-separated lag hours |
-| `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction |
-| `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction |
+| `PANELCAST_DATA_START` / `PANELCAST_DATA_END` | `2019-01-01` / `2024-12-31` | Study period build-data pulls |
+| `PANELCAST_DATA_SPLIT_MODE` | `calendar` | `calendar` (local-midnight boundaries) or `fraction` (row fractions) |
+| `PANELCAST_DATA_CAL_START` / `PANELCAST_DATA_TEST_START` | `2023-01-01` / `2024-01-01` | Calendar-split boundaries (US/Eastern midnight) |
+| `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction (`split_mode=fraction`) |
+| `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction (`split_mode=fraction`) |
 | `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,lstm,foundation_ts` | Active agents |
 | `PANELCAST_AGENTS_USE_TUNED_PARAMS` | `false` | Load params from `results/best_params.json` |
 | `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |

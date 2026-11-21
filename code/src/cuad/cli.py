@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -9,7 +10,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_build = sub.add_parser("build-data", help="PRD-1: fetch + features + splits")
-    p_build.add_argument("--days", type=int, default=None)
+    p_build.add_argument(
+        "--days", type=int, default=None,
+        help="Last N days instead of the study period (needs PANELCAST_DATA_SPLIT_MODE=fraction)",
+    )
+    p_build.add_argument("--start", type=date.fromisoformat, default=None, help="First day, YYYY-MM-DD (default PANELCAST_DATA_START)")
+    p_build.add_argument("--end", type=date.fromisoformat, default=None, help="Last day, YYYY-MM-DD (default PANELCAST_DATA_END)")
 
     p_run = sub.add_parser("run", help="Full pipeline R1-R5")
     p_run.add_argument("--region", default="ISO-NE")
@@ -42,11 +48,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "build-data":
-        from cuad.data.feature_builder import build_dataset
+        from cuad.config.settings import get_settings
+        from cuad.data.feature_builder import build_dataset, dataset_summary
+        from cuad.data.schemas import SplitSpec
 
-        features, splits = build_dataset(days=args.days)
-        print(f"Built {len(features)} rows → features.parquet")
-        print(f"Splits version={splits.get('version')}")
+        features, splits = build_dataset(days=args.days, start=args.start, end=args.end)
+        spec = SplitSpec.model_validate(splits)
+        print(f"Built {len(features)} rows → {get_settings().features_path}")
+        print(f"Split rule={spec.rule}  config_hash={spec.config_hash}")
+        print("\n".join(dataset_summary(features, spec)))
         return 0
 
     if args.cmd == "run":

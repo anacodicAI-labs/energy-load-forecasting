@@ -44,6 +44,9 @@ class SplitSpec(BaseModel):
     rule: str = "temporal_only_no_shuffle"
     leakage_audit: str = "pending"
     config_hash: str = ""
+    # Thresholds behind event_flag, fitted on the train split only (see
+    # cuad.data.regimes). None when there was no temperature to fit them on.
+    regime_thresholds: dict[str, float | None] = Field(default_factory=dict)
 
 
 class LeakageReport(BaseModel):

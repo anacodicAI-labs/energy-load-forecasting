@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,6 +31,17 @@ class Settings(BaseSettings):
     weather_station: str = Field(default="BOS", validation_alias="PANELCAST_DATA_WEATHER_STATION")
     lags: str = Field(default="24,48,168", validation_alias="PANELCAST_DATA_LAGS")
     roll_windows: str = Field(default="24", validation_alias="PANELCAST_DATA_ROLL_WINDOWS")
+    # Study period: the days build-data pulls when neither --days nor
+    # --start/--end is given (local calendar days, inclusive).
+    data_start: date = Field(default=date(2019, 1, 1), validation_alias="PANELCAST_DATA_START")
+    data_end: date = Field(default=date(2024, 12, 31), validation_alias="PANELCAST_DATA_END")
+    # "calendar" splits on local (US/Eastern) midnight: train before cal_start,
+    # calibration from cal_start, test from test_start. The defaults are the
+    # paper's design: train 2019-2022, calibrate 2023, test 2024.
+    # "fraction" is the train_frac / cal_frac row split, for short --days builds.
+    split_mode: str = Field(default="calendar", validation_alias="PANELCAST_DATA_SPLIT_MODE")
+    cal_start: date = Field(default=date(2023, 1, 1), validation_alias="PANELCAST_DATA_CAL_START")
+    test_start: date = Field(default=date(2024, 1, 1), validation_alias="PANELCAST_DATA_TEST_START")
     train_frac: float = Field(default=0.7, validation_alias="PANELCAST_DATA_TRAIN_FRAC")
     cal_frac: float = Field(default=0.15, validation_alias="PANELCAST_DATA_CAL_FRAC")
     cache_enabled: bool = Field(default=True, validation_alias="PANELCAST_DATA_CACHE_ENABLED")

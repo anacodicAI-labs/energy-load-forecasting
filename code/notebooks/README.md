@@ -34,8 +34,10 @@ Times are for 180 synthetic days and the three-agent panel on a laptop CPU.
 `load_frames("auto")` reads `data/processed/<region>/features.parquet` when
 `python main.py build-data` has produced it. Otherwise it runs the project's own
 synthetic load and weather (`data/sources/synthetic.py`) through the same
-`build_features` → `assert_no_leakage` → `make_temporal_splits` steps that
-`build_dataset` uses, in memory. The first line of output always says which one
+`build_features` → `assert_no_leakage` → split → `tag_regimes` steps that
+`build_dataset` uses, in memory. The synthetic split is 70/15/15 by rows, since
+180 days can't hold the real build's calendar-year split (train 2019–22,
+calibrate 2023, test 2024). The first line of output always says which one
 you got:
 
 ```

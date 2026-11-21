@@ -29,7 +29,9 @@ and logging, and wraps the two things that bite in a long-lived kernel:
 ``load_frames()`` returns the train / calibration / test frames either from the
 real ``features.parquet`` on disk or, when there is none, from the project's own
 synthetic generators run through the same ``build_features`` +
-``assert_no_leakage`` + ``make_temporal_splits`` path that ``build_dataset``
+``assert_no_leakage`` + split + ``tag_regimes`` path that ``build_dataset``
+uses. The synthetic path splits 70/15/15 by rows (``make_temporal_splits``),
+because 180 synthetic days can't hold the calendar-year split the real build
 uses. Synthetic numbers prove the wiring, not the accuracy.
 """
 
@@ -190,9 +192,12 @@ def settings_report(s=None) -> list[dict[str, Any]]:
         ("panel", s.panel),
         ("foundation_enabled", s.foundation_enabled),
         ("use_tuned_params", s.use_tuned_params),
+        ("data_start / data_end", f"{s.data_start} / {s.data_end}"),
+        ("split_mode", s.split_mode),
+        ("cal_start / test_start", f"{s.cal_start} / {s.test_start}  (split_mode=calendar)"),
+        ("train_frac / cal_frac", f"{s.train_frac} / {s.cal_frac}  (split_mode=fraction)"),
         ("lags", s.lags),
         ("roll_windows", s.roll_windows),
-        ("train_frac / cal_frac", f"{s.train_frac} / {s.cal_frac}"),
         ("weather_provider", s.weather_provider),
         ("use_synthetic_if_missing", s.use_synthetic_if_missing),
         ("alpha (miscoverage)", s.alpha),
@@ -404,6 +409,7 @@ def _synthetic_frames(days: int, region: str, seed: int, s) -> Frames:
     from cuad.data.cache import config_hash
     from cuad.data.feature_builder import DataConfig, build_features
     from cuad.data.leakage_audit import assert_no_leakage
+    from cuad.data.regimes import tag_regimes
     from cuad.data.sources.synthetic import generate_synthetic_load, generate_synthetic_weather
     from cuad.data.splits import make_temporal_splits
 
@@ -430,6 +436,9 @@ def _synthetic_frames(days: int, region: str, seed: int, s) -> Frames:
     }
     spec = make_temporal_splits(features, cfg.train_frac, cfg.cal_frac, region, config_hash(payload))
     spec.leakage_audit = "passed"
+    # Regime labels, thresholds fitted on the train split only (as build_dataset does).
+    train_mask = pd.to_datetime(features["timestamp"], utc=True) <= pd.Timestamp(spec.train.end)
+    features, spec.regime_thresholds = tag_regimes(features, train_mask)
     return Frames(features, spec, *_slice(features, spec), source=f"synthetic ({days} days, seed={seed})")
 
 

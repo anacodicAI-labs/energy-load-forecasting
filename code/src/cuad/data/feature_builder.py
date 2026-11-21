@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -9,11 +9,13 @@ import pandas as pd
 from cuad.config.settings import Settings, get_settings
 from cuad.data.cache import config_hash
 from cuad.data.leakage_audit import assert_no_leakage
+from cuad.data.regimes import REGIME_RULE, tag_regimes
+from cuad.data.schemas import SplitSpec
 from cuad.data.sources.calendar import build_calendar
 from cuad.data.sources.eia import fetch_eia_load
 from cuad.data.sources.iso_ne import fetch_iso_ne_load
 from cuad.data.sources.weather import date_range_from_days, fetch_weather
-from cuad.data.splits import make_temporal_splits, save_splits
+from cuad.data.splits import make_calendar_splits, make_temporal_splits, save_splits, slice_by_split
 
 
 @dataclass
@@ -23,23 +25,6 @@ class DataConfig:
     roll_windows: tuple[int, ...] = (24,)
     train_frac: float = 0.7
     cal_frac: float = 0.15
-
-
-def _tag_event_flags(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.copy()
-    flags: list[str | None] = []
-    temp_p95 = out["temp_c"].quantile(0.95) if "temp_c" in out.columns else None
-    for _, row in out.iterrows():
-        tag = None
-        if row.get("is_holiday"):
-            tag = "holiday"
-        elif temp_p95 is not None and pd.notna(row.get("temp_c")) and row["temp_c"] >= temp_p95:
-            tag = "heatwave"
-        elif pd.notna(row.get("precip")) and float(row["precip"]) > 5.0:
-            tag = "storm"
-        flags.append(tag)
-    out["event_flag"] = flags
-    return out
 
 
 def _complete_hourly_grid(df: pd.DataFrame) -> pd.DataFrame:
@@ -100,7 +85,8 @@ def build_features(load: pd.DataFrame, weather: pd.DataFrame, cfg: DataConfig) -
     df["temp_x_hour"] = df["temp_c"] * df["hour"]
 
     df["region"] = cfg.region
-    df = _tag_event_flags(df)
+    # event_flag (regime labels) is added by build_dataset once the split is
+    # known, because its thresholds are fitted on the train years only.
 
     # Determine max lag to drop rows with NaN values
     all_lags = list(cfg.lags) + [1, 2, 6, 12, 48]  # include 48 for load_diff_24
@@ -116,16 +102,27 @@ def build_dataset(
     start: date | None = None,
     end: date | None = None,
 ) -> tuple[pd.DataFrame, dict]:
+    """Fetch load + weather, build features, audit, split, tag regimes, write.
+
+    Date range: ``days`` (the last N days) or ``start`` / ``end``, falling back
+    to the study period in Settings (PANELCAST_DATA_START / _END, 2019-2024).
+    Split: ``Settings.split_mode``. "calendar" (default) cuts at local midnight
+    on cal_start and test_start; "fraction" uses train_frac / cal_frac.
+    Regime thresholds (event_flag) are fitted on the train split only.
+    """
     s = settings or get_settings()
     s.region_processed_dir.mkdir(parents=True, exist_ok=True)
     s.raw_dir.mkdir(parents=True, exist_ok=True)
 
-    if start is None or end is None:
-        if days is not None:
-            start, end = date_range_from_days(days)
-        else:
-            end = date(2024, 12, 31)
-            start = date(2021, 1, 1)
+    if days is not None:
+        if start is not None or end is not None:
+            raise ValueError("pass either days or start/end, not both")
+        start, end = date_range_from_days(days)
+    else:
+        start = start or s.data_start
+        end = end or s.data_end
+    if start > end:
+        raise ValueError(f"start ({start}) is after end ({end})")
 
     _ISO_NE_REGIONS = {"ISO-NE", "ISNE", ".Z.ISONE"}
     if s.data_region.upper() in {r.upper() for r in _ISO_NE_REGIONS}:
@@ -147,9 +144,13 @@ def build_dataset(
             use_synthetic_if_missing=s.use_synthetic_if_missing,
         )
     load_index = pd.DatetimeIndex(load["timestamp"])
+    # Weather is fetched by UTC day, but load days are US/Eastern: the last
+    # local day runs to 04:00-05:00 UTC the next day. Ask for one more day so
+    # those hours get weather, unless that day hasn't happened yet.
+    weather_end = end + timedelta(days=1) if end + timedelta(days=1) < date.today() else end
     weather = fetch_weather(
         start,
-        end,
+        weather_end,
         provider=s.weather_provider,
         station=s.weather_station,
         raw_dir=s.raw_dir,
@@ -173,17 +174,50 @@ def build_dataset(
     if not report.passed:
         raise ValueError(f"Leakage audit failed: {report.violations}")
 
+    mode = s.split_mode.strip().lower()
     cfg_payload = {
         "region": cfg.region,
         "lags": cfg.lags,
         "roll_windows": cfg.roll_windows,
-        "train_frac": cfg.train_frac,
-        "cal_frac": cfg.cal_frac,
+        "start": start,
+        "end": end,
+        "split_mode": mode,
+        "regime_rule": REGIME_RULE,
     }
-    ch = config_hash(cfg_payload)
-    splits = make_temporal_splits(features, cfg.train_frac, cfg.cal_frac, s.data_region, ch)
+    if mode == "calendar":
+        cfg_payload.update(cal_start=s.cal_start, test_start=s.test_start)
+        splits = make_calendar_splits(
+            features, s.cal_start, s.test_start, s.data_region, config_hash(cfg_payload)
+        )
+    elif mode == "fraction":
+        cfg_payload.update(train_frac=cfg.train_frac, cal_frac=cfg.cal_frac)
+        splits = make_temporal_splits(
+            features, cfg.train_frac, cfg.cal_frac, s.data_region, config_hash(cfg_payload)
+        )
+    else:
+        raise ValueError(f"PANELCAST_DATA_SPLIT_MODE must be 'calendar' or 'fraction', got {s.split_mode!r}")
     splits.leakage_audit = "passed"
+
+    train_mask = pd.to_datetime(features["timestamp"], utc=True) <= pd.Timestamp(splits.train.end)
+    features, splits.regime_thresholds = tag_regimes(features, train_mask)
 
     features.to_parquet(s.features_path, index=False)
     save_splits(splits, s.splits_path)
     return features, splits.model_dump()
+
+
+def dataset_summary(features: pd.DataFrame, spec: SplitSpec) -> list[str]:
+    """Human-readable lines describing a built dataset (printed by build-data)."""
+    lines = []
+    for name in ("train", "calibration", "test"):
+        part = slice_by_split(features, spec, name)
+        window = getattr(spec, name)
+        imputed = int(part["imputed"].sum()) if "imputed" in part.columns else 0
+        lines.append(f"  {name:<12}{len(part):>7} h   {window.start} -> {window.end}   imputed={imputed}")
+    if "event_flag" in features.columns:
+        test = slice_by_split(features, spec, "test")
+        counts = test["event_flag"].fillna("normal").value_counts()
+        lines.append("  test regime hours: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+    if spec.regime_thresholds:
+        lines.append(f"  regime thresholds (train split): {spec.regime_thresholds}")
+    return lines
