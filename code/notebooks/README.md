@@ -93,9 +93,11 @@ like.
   the hours after training. The benchmark's `ets` / `prophet` rows refit per
   origin and are unaffected. Keep them out of `PANELCAST_AGENTS_PANEL`.
   Notebook 02 measures this.
-* An `eval_roll_step` that is a multiple of 24 puts every origin on the same
-  clock hour, so the 1 h / 4 h rows score the same few hours of day. The
-  notebooks use 23, as the SCC runs do.
+* Forecast origins are one per day at local midnight by default
+  (`PANELCAST_EVAL_ORIGIN_HOUR=0`), so lead h is always the same clock hour and
+  the benchmark scores horizon 24 (`PANELCAST_EVAL_HORIZONS`). Shorter horizons
+  with daily origins would only score the hours after midnight; for those set
+  `eval_origin_hour=none` and an `eval_roll_step` that is not a multiple of 24.
 
 ## Switches
 

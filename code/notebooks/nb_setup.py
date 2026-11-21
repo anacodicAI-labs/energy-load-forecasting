@@ -345,10 +345,17 @@ def panel_warnings(s=None) -> list[str]:
         )
     if len([n for n in panel if not (n == "foundation_ts" and not s.foundation_enabled)]) < 2:
         out.append("panel has fewer than 2 agents: there is no disagreement to calibrate.")
-    if s.eval_roll_step % 24 == 0:
+    short = [h for h in s.eval_horizon_list() if h < 24]
+    if s.origin_hour() is not None and short:
+        out.append(
+            f"horizons {short} with daily origins at local hour {s.origin_hour()}: those rows only ever "
+            "score the hours right after the origin. For them set eval_origin_hour=none and an "
+            "eval_roll_step that is not a multiple of 24 (e.g. 23)."
+        )
+    if s.origin_hour() is None and s.eval_roll_step % 24 == 0 and short:
         out.append(
             f"eval_roll_step={s.eval_roll_step} is a multiple of 24: origins always land on the same hour "
-            "of day, so the 1 h and 4 h benchmark rows only ever score the same 1-4 clock hours."
+            "of day, so the short-horizon rows only ever score the same few clock hours."
         )
     if s.use_tuned_params and not s.best_params_path.is_file():
         out.append(f"use_tuned_params is true but {s.best_params_path} does not exist: defaults are used.")

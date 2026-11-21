@@ -69,8 +69,8 @@ cd code
 python3 -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
-pip install -e ".[dev]"          # core + dev deps
-# pip install -e ".[dev,dl,foundation]"  # + LSTM + Chronos
+pip install -e ".[dev,dl,foundation]"   # the paper's seven-model panel (LSTM, N-BEATS, Chronos)
+# pip install -e ".[dev]"              # core only: then remove lstm / foundation_ts from the panel
 
 cp ../.env.example .env          # add API credentials if available
 ```
@@ -207,9 +207,9 @@ All agents implement a common [`BaseAgent`](src/cuad/agents/base.py) interface w
 
 An agent whose backend is missing does not silently become something else in the panel. Its output is flagged `meta.stub` (Chronos placeholder), `meta.fallback` (SARIMA/LSTM seasonal naive, XGBoost→LightGBM) or `meta.error`, and every flagged output is **excluded** from the point forecast and the disagreement for that origin (`uncertainty.aggregate.degraded_reason`). At least two usable forecasts are required. The benchmark records how often each member was excluded (`exclusions` in the CUAD result), and it stops if a member is unusable at every calibration origin.
 
-Default panel (from `.env`): `ridge, lightgbm, lstm, foundation_ts`
+Default panel (the paper's seven): `ridge, lightgbm, xgboost, lstm, sarima, quantile, foundation_ts`. Configure via `PANELCAST_AGENTS_PANEL=ridge,lightgbm,xgboost` or similar.
 
-Configure via `PANELCAST_AGENTS_PANEL=ridge,lightgbm,xgboost` or similar.
+Chronos is `amazon/chronos-t5-tiny` by default (`PANELCAST_AGENTS_FOUNDATION_MODEL`; any T5 or Bolt checkpoint `BaseChronosPipeline` loads), run on the GPU when there is one (`PANELCAST_AGENTS_FOUNDATION_DEVICE=auto`), with 512 h of load history. The weights download from Hugging Face on first use; on a cluster whose compute nodes are offline, load the model once on a login node with `HF_HOME` pointing at project storage, then set `HF_HUB_OFFLINE=1` in jobs. If Chronos cannot load, the stub records why in `meta.reason`.
 
 ---
 
@@ -273,6 +273,8 @@ A forecast issued at origin *t* for the next *H* hours gets:
 - **future rows**: the *H* forecast hours' weather, calendar and Fourier features (`EXOGENOUS_COLS`). The weather is the **observed** weather, i.e. a perfect weather forecast. That's the usual benchmark protocol, and it keeps weather-forecast error out of the uncertainty being measured. Operational use would put numerical weather predictions here, and the intervals would widen.
 
 Exogenous agents forecast recursively. Each hour's load lags, rolling statistics and differences come from past load plus the agent's own earlier predictions, **never** from the future rows: `future_context()` drops every load-derived column, and the recursion only reads `EXOGENOUS_COLS`. Univariate agents (LSTM, SARIMA, Chronos) ignore the future rows. A call without future rows (e.g. `agents.tools.forecast`) holds weather at the last observed hour and advances only the hour.
+
+**Forecast origins.** Calibration and test forecasts are issued once per day at local (US/Eastern) midnight (`PANELCAST_EVAL_ORIGIN_HOUR=0`), located by timestamp so daylight saving does not move them, for the next 24 hours (`PANELCAST_EVAL_HORIZONS=24`). Lead h is therefore always the same clock hour, so the per-lead factor is also a per-hour-of-day factor. `PANELCAST_EVAL_ORIGIN_HOUR=none` switches to one origin every `PANELCAST_EVAL_ROLL_STEP` rows, which shorter horizons need (with a step that is not a multiple of 24, e.g. 23).
 
 ---
 
@@ -339,7 +341,7 @@ The mode applies to the live pipeline (`main.py run`, the API and MCP). The benc
 | `python main.py run --region PJM --horizon 48` | Custom region & horizon |
 | `python main.py run --dry-run` | Validate wiring without forecasting |
 | `python main.py run --from-run <id> --stage r3` | Resume from a prior run at stage R3 |
-| `python main.py eval` | Standard evaluation → `results/cuad_metrics.json` |
+| `python main.py eval` | Benchmark at `PANELCAST_EVAL_HORIZONS` → `results/cuad_metrics.json` (`rows`; `cuad_details` per horizon: β, per-lead q̂, exclusions, cost per member, origins; `hardware`) |
 | `python main.py eval --benchmark` | Full benchmark table |
 | `python main.py eval --ablation` | Agent & conformal mode ablation studies |
 | `python main.py eval --multiregion` | Sweep across ISO-NE, PJM, MISO |
@@ -373,13 +375,18 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `PANELCAST_DATA_CAL_START` / `PANELCAST_DATA_TEST_START` | `2023-01-01` / `2024-01-01` | Calendar-split boundaries (US/Eastern midnight) |
 | `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction (`split_mode=fraction`) |
 | `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction (`split_mode=fraction`) |
-| `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,lstm,foundation_ts` | Active agents |
+| `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,xgboost,lstm,sarima,quantile,foundation_ts` | Active agents |
+| `PANELCAST_AGENTS_FOUNDATION_MODEL` | `amazon/chronos-t5-tiny` | Chronos checkpoint (T5 or Bolt) |
+| `PANELCAST_AGENTS_FOUNDATION_DEVICE` | `auto` | `auto` (cuda if available) / `cpu` / `cuda` |
 | `PANELCAST_AGENTS_USE_TUNED_PARAMS` | `false` | Load params from `results/best_params.json` |
 | `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |
 | `PANELCAST_UNCERTAINTY_ALPHA` | `0.1` | Miscoverage rate (0.1 → 90% PI) |
 | `PANELCAST_UNCERTAINTY_MODE` | `per_lead` | `per_lead` / `split` / `constant` / `two_sided` / `aci` |
 | `PANELCAST_UNCERTAINTY_BETA` | `median` | Spread floor β: `median` / `p<percentile>` of calibration spreads, or MW |
 | `PANELCAST_UNCERTAINTY_ACI_GAMMA` | `0.005` | ACI step size |
+| `PANELCAST_EVAL_HORIZONS` | `24` | Horizons `eval` benchmarks, comma-separated |
+| `PANELCAST_EVAL_ORIGIN_HOUR` | `0` | Local hour of the daily forecast origin, or `none` for fixed-stride origins |
+| `PANELCAST_EVAL_ROLL_STEP` | `24` | Stride between origins when `PANELCAST_EVAL_ORIGIN_HOUR=none` |
 | `PANELCAST_CV_N_FOLDS` | `5` | Walk-forward CV folds |
 | `PANELCAST_CV_TUNE_METRIC` | `MAPE` | Tuning objective: `MAPE` / `RMSE` / `MAE` |
 | `PANELCAST_ORCH_RUNS_DIR` | `runs` | Audit bundle directory |

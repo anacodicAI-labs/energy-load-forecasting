@@ -56,6 +56,7 @@ def frames(monkeypatch):
     settings = SimpleNamespace(
         splits_path="splits.json", eval_roll_step=2, seed=42, combine_method="mean",
         spread_metric="std", alpha=0.1, aci_gamma=0.005, spread_beta="median",
+        origin_hour=lambda: None,
     )
     monkeypatch.setattr(baselines, "get_settings", lambda: settings)
     hours = lambda a, b: pd.DataFrame({"load_mw": np.arange(a, b, dtype=float), "hour": np.arange(a, b) % 24})
@@ -117,6 +118,27 @@ def test_fewer_than_two_usable_members_at_a_test_origin_fails_loudly(frames, mon
     panel = [_Agent("a", 100.0), _DiesInTest("b", 200.0)]
     with pytest.raises(RuntimeError, match="usable panel forecast"):
         baselines.cuad_interval(train, cal, test, 4, fitted_panel=panel)
+
+
+def test_single_model_row_that_is_all_fallback_is_refused(frames, monkeypatch):
+    train, cal, test = frames
+    # e.g. the sarima row when SARIMAX never fits: seasonal naive under SARIMA's name
+    monkeypatch.setattr(baselines, "fit_agent", lambda name, df, h: _Agent("sarima", 1.0, "fallback"))
+    with pytest.raises(RuntimeError, match="every one of"):
+        baselines.rolling_origin_eval("sarima", test, 4, train_df=train, cal_df=cal, test_df=test, step=2)
+
+
+def test_single_model_row_with_some_fallbacks_is_reported_with_count(frames, monkeypatch):
+    train, cal, test = frames
+
+    class _Sometimes(_Agent):
+        def predict(self, X, horizon, future=None):
+            self.bad = "fallback" if float(X["load_mw"].iloc[-1]) >= 40.0 else ""
+            return super().predict(X, horizon, future)
+
+    monkeypatch.setattr(baselines, "fit_agent", lambda name, df, h: _Sometimes("sarima", 1.0))
+    res = baselines.rolling_origin_eval("sarima", test, 4, train_df=train, cal_df=cal, test_df=test, step=2)
+    assert 0 < res["degraded_origins"]["fallback"] < res["n_origins"]
 
 
 # --- agents flag their own fallbacks --------------------------------------

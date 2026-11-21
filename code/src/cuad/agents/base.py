@@ -74,6 +74,7 @@ class AgentConfig:
 
 class BaseAgent(ABC):
     name: str
+    fit_seconds: float | None = None  # set by agents.tools.fit_agent
 
     @abstractmethod
     def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> BaseAgent: ...
