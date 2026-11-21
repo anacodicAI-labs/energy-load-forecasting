@@ -24,10 +24,17 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--from-run", dest="from_run", default=None)
     p_run.add_argument("--stage", default=None, help="Resume stage: r1..r5")
 
+    p_fc = sub.add_parser("forecast", help="Train the panel once and write the forecast store(s) to results/forecasts/")
+    p_fc.add_argument("--horizon", type=int, default=None, help="One horizon (default: PANELCAST_EVAL_HORIZONS)")
+
     p_eval = sub.add_parser("eval", help="Run evaluation metrics + benchmark table")
     p_eval.add_argument("--benchmark", action="store_true")
     p_eval.add_argument("--ablation", action="store_true", help="Run agent and conformal ablation studies")
     p_eval.add_argument("--multiregion", action="store_true", help="Run multi-region evaluation across ISO-NE, PJM, MISO")
+    p_eval.add_argument(
+        "--from-store", dest="from_store", action="store_true",
+        help="Score existing results/forecasts/ stores only: no data, no training",
+    )
 
     p_cv_eval = sub.add_parser("cv-eval", help="Time-series CV evaluation on train split")
     p_cv_eval.add_argument("--agent", default=None, help="Single agent (default: full panel)")
@@ -83,20 +90,30 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.ablation:
             import json
-            from cuad.eval.ablation import run_agent_ablation, run_conformal_ablation
-            from cuad.data.feature_builder import build_dataset
-            
-            if not s.features_path.is_file():
-                build_dataset(s)
-                
-            features = pd.read_parquet(s.features_path)
+            from cuad.eval.forecast_store import generate_forecasts, load_forecasts
+            from cuad.eval.runner import forecasts_dir
+            from cuad.eval.store_eval import agent_ablation, conformal_ablation
+
+            # Ablations re-score the 24 h forecast store; they never retrain.
+            try:
+                store, meta = load_forecasts(forecasts_dir(s), 24)
+                print(f"Using forecast store {forecasts_dir(s) / 'h24.parquet'} (created {meta.get('created_at')})")
+            except FileNotFoundError:
+                if args.from_store:
+                    raise
+                from cuad.data.feature_builder import build_dataset
+
+                if not s.features_path.is_file():
+                    build_dataset(s)
+                features = pd.read_parquet(s.features_path)
+                store, meta = generate_forecasts(features, 24, settings=s, save_dir=forecasts_dir(s))
             print("Running Agent Ablation Study...")
-            agent_res = run_agent_ablation(features)
+            agent_res = agent_ablation(store, meta, s)
             print("Running Conformal Mode Ablation Study...")
-            conf_res = run_conformal_ablation(features)
-            
-            ablation_dir = s.project_root / "results"
-            ablation_dir.mkdir(exist_ok=True)
+            conf_res = conformal_ablation(store, meta, s)
+
+            ablation_dir = s.results_dir
+            ablation_dir.mkdir(parents=True, exist_ok=True)
             with open(ablation_dir / "ablation_agent.json", "w", encoding="utf-8") as f:
                 json.dump(agent_res, f, indent=2)
             with open(ablation_dir / "ablation_conformal.json", "w", encoding="utf-8") as f:
@@ -122,13 +139,32 @@ def main(argv: list[str] | None = None) -> int:
             run_multiregion()
             return 0
 
-        from cuad.eval.runner import run_benchmark, run_evaluation
+        from cuad.eval.runner import run_evaluation
 
-        if args.benchmark:
-            path = run_benchmark()
-            print(f"Wrote {path}")
-        else:
-            print(run_evaluation())
+        payload = run_evaluation(write_table=True, from_store=args.from_store)
+        print(f"Wrote {s.results_dir / 'cuad_metrics.json'} and {s.results_dir / 'RESULTS.md'}")
+        for h, d in payload["cuad_details"].items():
+            print(f"  h={h}: beta={d['beta']:.1f} MW, q_hat by lead {min(d['q_hat_by_lead']):.2f}-{max(d['q_hat_by_lead']):.2f}, "
+                  f"excluded {d['exclusions']}, skipped rows {d['rows_skipped'] or 'none'}")
+        return 0
+
+    if args.cmd == "forecast":
+        from cuad.config.settings import get_settings
+        from cuad.data.feature_builder import build_dataset
+        from cuad.eval.forecast_store import generate_forecasts, store_paths
+        from cuad.eval.runner import forecasts_dir
+
+        s = get_settings()
+        if not s.features_path.is_file():
+            build_dataset(s)
+        import pandas as pd
+
+        features = pd.read_parquet(s.features_path)
+        for h in [args.horizon] if args.horizon else s.eval_horizon_list():
+            store, meta = generate_forecasts(features, h, settings=s, save_dir=forecasts_dir(s))
+            data_path, meta_path = store_paths(forecasts_dir(s), h)
+            print(f"Wrote {data_path} ({len(store)} rows) and {meta_path.name}")
+            print(f"  baselines ok: {meta['baselines']}  failed: {meta['baseline_errors'] or 'none'}")
         return 0
 
     if args.cmd == "cv-eval":

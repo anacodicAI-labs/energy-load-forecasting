@@ -328,6 +328,26 @@ The mode applies to the live pipeline (`main.py run`, the API and MCP). The benc
 - **Diebold-Mariano (HLN)** — CUAD vs each baseline, MAE loss, at the row's horizon. `DM stat` > 0 means CUAD's errors are larger; < 0 means CUAD is more accurate
 - **Stratified coverage** — PICP broken down by hour, day-of-week, season, and event flag
 
+### Forecast store
+
+The benchmark is two steps. `python main.py forecast` trains the panel **once** per horizon. It then forecasts every calibration and test origin and runs the external baselines (seasonal naive, ETS, Prophet, N-BEATS). Everything is written to `results/forecasts/h<H>.parquet`, one row per (split, origin, lead) (schema in `cuad/eval/forecast_store.py`):
+
+- `y_true`, `vol24` (24 h load volatility known at issue time)
+- each member's forecast `pred__<m>`, status `status__<m>`, predict time `ms__<m>` and own quantiles `q<level>__<m>`
+- the baselines `base__<b>`
+
+`h<H>.meta.json` records the panel, fit times, origins, splits, settings, hardware and git commit.
+
+Everything after that reads only the store (`cuad/eval/store_eval.py`):
+- the benchmark rows (`<model>_alone` for each panel member, the baselines, `constant_width`, `cuad`, `cuad_pooled`, `cuad_aci`) and their DM tests
+- CUAD's β and per-lead factors
+- exclusions and cost
+- both ablations
+
+So re-scoring needs no data and no training. `tests/store/test_store_equivalence.py` checks that the store path reproduces the per-method path (`eval.baselines.run_baseline`) to 1e-9.
+
+A baseline that fails (missing package, or every forecast a fallback) is left out, and its reason is kept in `baseline_errors`. A panel member unusable at every calibration origin stops `forecast` before the test split.
+
 ---
 
 ## CLI Reference
@@ -341,9 +361,10 @@ The mode applies to the live pipeline (`main.py run`, the API and MCP). The benc
 | `python main.py run --region PJM --horizon 48` | Custom region & horizon |
 | `python main.py run --dry-run` | Validate wiring without forecasting |
 | `python main.py run --from-run <id> --stage r3` | Resume from a prior run at stage R3 |
-| `python main.py eval` | Benchmark at `PANELCAST_EVAL_HORIZONS` → `results/cuad_metrics.json` (`rows`; `cuad_details` per horizon: β, per-lead q̂, exclusions, cost per member, origins; `hardware`) |
-| `python main.py eval --benchmark` | Full benchmark table |
-| `python main.py eval --ablation` | Agent & conformal mode ablation studies |
+| `python main.py forecast` | Train the panel once per horizon and write the forecast store `results/forecasts/h<H>.parquet` + `.meta.json` |
+| `python main.py eval` | `forecast`, then score the store → `results/cuad_metrics.json` (`rows`; `cuad_details` per horizon: β, per-lead q̂, exclusions, cost per member, origins; `hardware`) + `RESULTS.md` / `.tex` |
+| `python main.py eval --from-store` | Score existing stores only: no data, no training (e.g. on a laptop, from SCC output) |
+| `python main.py eval --ablation [--from-store]` | Agent (leave-one-out) & conformal-mode ablations, re-scored from the 24 h store |
 | `python main.py eval --multiregion` | Sweep across ISO-NE, PJM, MISO |
 | `python main.py cv-eval` | Walk-forward CV on train split (all agents) |
 | `python main.py cv-eval --agent ridge --fast` | Single agent, fast mode |

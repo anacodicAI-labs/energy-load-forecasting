@@ -1,0 +1,300 @@
+"""Every benchmark number, computed from a forecast store (no training).
+
+Each function takes the store (``forecast_store``) and Settings and returns
+plain data. Panel arithmetic matches the live code exactly: a member is used
+at an origin only if its status is "" (``aggregate.degraded_reason``), the
+point is the mean (or median) of the usable members, the spread their
+population std floored at ``spread_floor``, and the calibration-split origins
+with fewer than two usable members are skipped, as ``_panel_origin_outputs``
+does. The equivalence with the per-method path is tested in
+tests/store/test_store_equivalence.py.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
+from cuad.config.settings import Settings
+from cuad.eval.metrics import dm_test, mape, picp, pinaw, r2, winkler
+from cuad.uncertainty.aggregate import MIN_PANEL
+from cuad.uncertainty.conformal import (
+    aci_by_lead,
+    apply_constant_width,
+    apply_interval,
+    apply_per_lead,
+    apply_two_sided,
+    fit_constant_width,
+    fit_per_lead,
+    fit_split_conformal,
+    fit_two_sided,
+    resolve_beta,
+)
+
+CUAD_VARIANTS = ("cuad", "cuad_pooled", "cuad_aci")  # same point forecast: no DM test
+ENSEMBLE_METHODS = frozenset({*CUAD_VARIANTS, "constant_width"})
+
+
+def members(meta: dict) -> list[str]:
+    return list(meta["panel"])
+
+
+def _split(store: pd.DataFrame, split: str) -> pd.DataFrame:
+    return store[store["split"] == split].sort_values(["origin", "lead"]).reset_index(drop=True)
+
+
+def panel_arrays(
+    store: pd.DataFrame,
+    split: str,
+    horizon: int,
+    s: Settings,
+    *,
+    use: list[str],
+    spread_metric: str | None = None,
+) -> dict[str, np.ndarray]:
+    """Point, spread and truth over one split from the usable members in ``use``.
+
+    Returns flat arrays in (origin, lead) order plus the per-origin count of
+    usable members. Calibration origins with fewer than two usable members are
+    dropped; a test origin like that raises (it would score different hours
+    from every other method).
+    """
+    part = _split(store, split)
+    preds = np.column_stack([part[f"pred__{m}"].to_numpy(dtype=float) for m in use])
+    ok = np.column_stack([(part[f"status__{m}"] == "").to_numpy() for m in use]) & np.isfinite(preds)
+    masked = np.where(ok, preds, np.nan)
+    n_used = ok.sum(axis=1)
+
+    # exclusion is per origin, so every lead of an origin has the same count
+    origin_n = n_used.reshape(-1, horizon)[:, 0]
+    keep_origin = origin_n >= MIN_PANEL
+    if split == "test" and not keep_origin.all():
+        bad = part["origin"].to_numpy().reshape(-1, horizon)[~keep_origin, 0]
+        raise RuntimeError(f"fewer than {MIN_PANEL} usable panel forecasts at test origin(s) {list(bad)[:5]}")
+    keep = np.repeat(keep_origin, horizon)
+    masked, y = masked[keep], part["y_true"].to_numpy(dtype=float)[keep]
+
+    point = np.nanmedian(masked, axis=1) if s.combine_method == "median" else np.nanmean(masked, axis=1)
+    metric = spread_metric or s.spread_metric
+    if metric == "quantile_range":
+        sp = np.nanquantile(masked, 0.9, axis=1) - np.nanquantile(masked, 0.1, axis=1)
+    elif metric == "iqr":
+        sp = np.nanquantile(masked, 0.75, axis=1) - np.nanquantile(masked, 0.25, axis=1)
+    elif metric == "range":
+        sp = np.nanmax(masked, axis=1) - np.nanmin(masked, axis=1)
+    else:
+        sp = np.nanstd(masked, axis=1)  # population std, as disagreement.spread
+    return {
+        "point": point,
+        "spread": np.maximum(sp, s.spread_floor),
+        "y_true": y,
+        "origins_dropped": int((~keep_origin).sum()),
+        "vol24": part["vol24"].to_numpy(dtype=float)[keep],
+    }
+
+
+def cuad_intervals(store: pd.DataFrame, meta: dict, s: Settings, *, use: list[str] | None = None) -> dict[str, Any]:
+    """CUAD's point and every interval variant on the test split.
+
+    Keys: y_true, point, spread, lo/hi (per lead + beta, the paper's method),
+    pooled_lo/hi, aci_lo/hi, cw_lo/hi (constant width), beta, q_hat_by_lead,
+    pooled_q_hat, cw_q_hat.
+    """
+    h = int(meta["horizon"])
+    use = use or members(meta)
+    cal = panel_arrays(store, "calibration", h, s, use=use)
+    test = panel_arrays(store, "test", h, s, use=use)
+    cp, cs, cy = cal["point"].tolist(), cal["spread"].tolist(), cal["y_true"].tolist()
+    tp, ts, ty = test["point"].tolist(), test["spread"].tolist(), test["y_true"].tolist()
+
+    beta = resolve_beta(s.spread_beta, cs)
+    lead_cal = fit_per_lead(cp, cs, cy, h, s.alpha, beta=beta)
+    per_lead = apply_per_lead(tp, ts, lead_cal, alpha=s.alpha)
+    pooled_q = fit_split_conformal(cp, cs, cy, s.alpha, beta=beta)
+    pooled = apply_interval(tp, ts, pooled_q, alpha=s.alpha, beta=beta)
+    aci_lo, aci_hi = aci_by_lead(
+        (cp, cs, cy), (tp, ts, ty), h, int(meta["origins"]["spacing_h"]), s.alpha, s.aci_gamma, beta=beta
+    )
+    cw_q = fit_constant_width(cp, cy, s.alpha)
+    cw = apply_constant_width(tp, cw_q, alpha=s.alpha)
+    return {
+        "y_true": ty, "point": tp, "spread": ts,
+        "lo": per_lead.lo, "hi": per_lead.hi,
+        "pooled_lo": pooled.lo, "pooled_hi": pooled.hi,
+        "aci_lo": aci_lo, "aci_hi": aci_hi,
+        "cw_lo": cw.lo, "cw_hi": cw.hi,
+        "beta": beta, "q_hat_by_lead": list(lead_cal.q_hat), "pooled_q_hat": pooled_q, "cw_q_hat": cw_q,
+        "calibration_origins_dropped": cal["origins_dropped"],
+        "_cal": (cp, cs, cy),
+    }
+
+
+def method_raws(store: pd.DataFrame, meta: dict, s: Settings) -> tuple[dict[str, dict], dict[str, Any]]:
+    """{method: {"y_true", "point"[, "lo", "hi"]}} for every benchmark row, and notes.
+
+    Rows: the external baselines, each panel member alone (fallback forecasts
+    included, as a single-model row always reported them; refused only if
+    every origin was a fallback, or if it raised anywhere), constant_width,
+    cuad, cuad_pooled, cuad_aci. All are scored on the same test hours.
+    """
+    h = int(meta["horizon"])
+    test = _split(store, "test")
+    y = test["y_true"].to_numpy(dtype=float)
+    raws: dict[str, dict] = {}
+    notes: dict[str, Any] = {"skipped": {}}
+
+    for b in meta.get("baselines", []):
+        raws[b] = {"y_true": y.tolist(), "point": test[f"base__{b}"].to_numpy(dtype=float).tolist()}
+
+    for m in members(meta):
+        pred = test[f"pred__{m}"].to_numpy(dtype=float)
+        status = test[f"status__{m}"].to_numpy()
+        if not np.isfinite(pred).all():
+            notes["skipped"][f"{m}_alone"] = "raised at some test origins"
+            continue
+        if (status != "").all():
+            notes["skipped"][f"{m}_alone"] = "every test forecast was a fallback"
+            continue
+        raw: dict[str, Any] = {"y_true": y.tolist(), "point": pred.tolist()}
+        lo_col, hi_col = f"q0.05__{m}", f"q0.95__{m}"
+        if lo_col in test.columns and hi_col in test.columns and test[[lo_col, hi_col]].notna().all().all():
+            raw["lo"], raw["hi"] = test[lo_col].tolist(), test[hi_col].tolist()  # its own, uncalibrated
+        raws[f"{m}_alone"] = raw
+
+    cu = cuad_intervals(store, meta, s)
+    point = cu["point"]
+    raws["constant_width"] = {"y_true": cu["y_true"], "point": point, "lo": cu["cw_lo"], "hi": cu["cw_hi"]}
+    raws["cuad"] = {"y_true": cu["y_true"], "point": point, "lo": cu["lo"], "hi": cu["hi"]}
+    raws["cuad_pooled"] = {"y_true": cu["y_true"], "point": point, "lo": cu["pooled_lo"], "hi": cu["pooled_hi"]}
+    raws["cuad_aci"] = {"y_true": cu["y_true"], "point": point, "lo": cu["aci_lo"], "hi": cu["aci_hi"]}
+    notes["cuad"] = cu
+    return raws, notes
+
+
+def _n_predictors(method: str, meta: dict) -> int:
+    present = len(meta.get("feature_cols", []))
+    if present == 0:
+        return 0
+    if method in ENSEMBLE_METHODS:
+        return present if any(m in EXOGENOUS_FEATURE_AGENTS for m in members(meta)) else 0
+    if method.endswith("_alone"):
+        return present if method[: -len("_alone")] in EXOGENOUS_FEATURE_AGENTS else 0
+    return 0  # external baselines are univariate
+
+
+def exclusions(store: pd.DataFrame, meta: dict) -> dict[str, dict[str, dict[str, int]]]:
+    """{split: {member: {reason: origins}}} for every member left out anywhere."""
+    out: dict[str, dict[str, dict[str, int]]] = {}
+    for split in ("calibration", "test"):
+        first = store[(store["split"] == split) & (store["lead"] == 1)]
+        per: dict[str, dict[str, int]] = {}
+        for m in members(meta):
+            counts = first[f"status__{m}"][first[f"status__{m}"] != ""].value_counts().to_dict()
+            if counts:
+                per[m] = {str(k): int(v) for k, v in counts.items()}
+        out[split] = per
+    return out
+
+
+def cost(store: pd.DataFrame, meta: dict) -> dict[str, dict[str, float | int | None]]:
+    """Per member: fit seconds and predict ms per origin over its usable forecasts (Table 5)."""
+    first = store[store["lead"] == 1]
+    out = {}
+    for m in members(meta):
+        ms = first.loc[first[f"status__{m}"] == "", f"ms__{m}"].to_numpy(dtype=float)
+        ms = ms[np.isfinite(ms)]
+        out[m] = {
+            "fit_s": meta.get("fit_seconds", {}).get(m),
+            "predict_ms_mean": float(ms.mean()) if ms.size else None,
+            "predict_ms_median": float(np.median(ms)) if ms.size else None,
+            "n_predictions": int(ms.size),
+        }
+    return out
+
+
+def evaluate_store(store: pd.DataFrame, meta: dict, s: Settings, *, dataset: str = "iso_ne") -> tuple[list[dict], dict]:
+    """Benchmark rows (with DM tests against CUAD) and CUAD details for one horizon."""
+    from cuad.eval.runner import score_row
+
+    h = int(meta["horizon"])
+    raws, notes = method_raws(store, meta, s)
+    rows = [
+        score_row(name, h, raw, n_predictors=_n_predictors(name, meta), dataset=dataset, alpha=s.alpha, seed=s.seed)
+        for name, raw in raws.items()
+    ]
+    cuad_point, y = raws["cuad"]["point"], raws["cuad"]["y_true"]
+    for row in rows:
+        if row["method"] in CUAD_VARIANTS:
+            row["DM_stat"] = row["DM_p_value"] = None
+            continue
+        dm = dm_test(y, cuad_point, raws[row["method"]]["point"], h=h, crit="MAE")
+        row["DM_stat"], row["DM_p_value"] = dm["DM_stat"], dm["p_value"]
+
+    cu = notes["cuad"]
+    details = {
+        "agents": members(meta),
+        "beta": cu["beta"],
+        "q_hat_by_lead": cu["q_hat_by_lead"],
+        "pooled_q_hat": cu["pooled_q_hat"],
+        "constant_width_q_hat": cu["cw_q_hat"],
+        "exclusions": exclusions(store, meta),
+        "calibration_origins_dropped": cu["calibration_origins_dropped"],
+        "cost": cost(store, meta),
+        "origins": meta["origins"],
+        "baseline_errors": meta.get("baseline_errors", {}),
+        "rows_skipped": notes["skipped"],
+    }
+    return rows, details
+
+
+# --- ablations ----------------------------------------------------------------
+
+
+def _interval_metrics(y, lo, hi, alpha) -> dict[str, float]:
+    return {"PICP": picp(y, lo, hi), "PINAW": pinaw(y, lo, hi), "Winkler": winkler(y, lo, hi, alpha=alpha)}
+
+
+def agent_ablation(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any]:
+    """Leave one member out: re-fit beta and the per-lead factors on the rest, re-score."""
+    names = members(meta)
+    variants = {"Full Panel": names}
+    if len(names) > 2:
+        variants.update({f"w/o {n}": [m for m in names if m != n] for n in names})
+    results = []
+    for label, use in variants.items():
+        cu = cuad_intervals(store, meta, s, use=use)
+        results.append({
+            "Variant": label,
+            "MAPE": mape(cu["y_true"], cu["point"]),
+            "R2": r2(cu["y_true"], cu["point"]),
+            **_interval_metrics(cu["y_true"], cu["lo"], cu["hi"], s.alpha),
+        })
+    return {"results": results, "agents": names}
+
+
+def conformal_ablation(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any]:
+    """Every interval method on the same panel forecasts (and the quantile member's own bands)."""
+    cu = cuad_intervals(store, meta, s)
+    y, tp, ts = cu["y_true"], cu["point"], cu["spread"]
+    cp, cs, cy = cu["_cal"]
+    q_lo, q_hi = fit_two_sided(cp, cs, cy, s.alpha, beta=cu["beta"])
+    two = apply_two_sided(tp, ts, q_lo, q_hi, alpha=s.alpha, beta=cu["beta"])
+    results = [
+        {"Mode": "Split Conformal, per lead (CUAD)", **_interval_metrics(y, cu["lo"], cu["hi"], s.alpha)},
+        {"Mode": "Split Conformal, pooled", **_interval_metrics(y, cu["pooled_lo"], cu["pooled_hi"], s.alpha)},
+        {"Mode": "Two-sided Conformal", **_interval_metrics(y, two.lo, two.hi, s.alpha)},
+        {"Mode": "Adaptive Conformal (ACI)", **_interval_metrics(y, cu["aci_lo"], cu["aci_hi"], s.alpha)},
+        {"Mode": "Constant Width CP", **_interval_metrics(y, cu["cw_lo"], cu["cw_hi"], s.alpha)},
+    ]
+    test = _split(store, "test")
+    if {"q0.05__quantile", "q0.95__quantile"} <= set(test.columns):
+        ok = test[["q0.05__quantile", "q0.95__quantile"]].notna().all(axis=1).to_numpy()
+        yq = test["y_true"].to_numpy(dtype=float)[ok]
+        results.append({
+            "Mode": "Direct Quantile Regression",
+            **_interval_metrics(yq, test["q0.05__quantile"].to_numpy()[ok], test["q0.95__quantile"].to_numpy()[ok], s.alpha),
+        })
+    return {"results": results, "beta": cu["beta"], "q_hat_by_lead": cu["q_hat_by_lead"]}
