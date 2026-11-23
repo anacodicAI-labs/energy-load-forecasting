@@ -141,8 +141,10 @@ def run_panel(
             for fut in as_completed(futs):
                 idx = futs[fut]
                 outputs[idx] = fut.result()
-        return [o for o in outputs if o is not None]
-    outputs = [_fit_predict_one(n, features, train_df, horizon, future) for n in names]
+        outputs = [o for o in outputs if o is not None]
+    else:
+        outputs = [_fit_predict_one(n, features, train_df, horizon, future) for n in names]
+    # Same check on both paths (the parallel one used to skip it).
     ok = [o for o in outputs if "error" not in o.meta]
     if len(ok) < 2:
         raise RuntimeError(f"Panel needs ≥2 agents; only {len(ok)} succeeded")

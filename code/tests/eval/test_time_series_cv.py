@@ -93,6 +93,37 @@ def test_run_cv_evaluation_ridge(cv_features, cv_spec):
     assert result.aggregate["MAPE_mean"] >= 0
 
 
+def test_evaluate_fold_scores_every_lead_inside_window(cv_features, cv_spec):
+    train_df = slice_by_split(cv_features, cv_spec, "train").reset_index(drop=True)
+    fold = generate_folds(len(train_df), n_folds=3, min_train_rows=500, val_rows=100)[0]
+    # origins val_start-1 and val_start+47 (the next, +95, would run past the window)
+    metrics = evaluate_fold("ridge", train_df, fold, horizon=24, step=48)
+    assert metrics.n_samples == 2 * 24
+
+
+def test_evaluate_fold_one_step_covers_whole_window(cv_features, cv_spec):
+    train_df = slice_by_split(cv_features, cv_spec, "train").reset_index(drop=True)
+    fold = generate_folds(len(train_df), n_folds=1, min_train_rows=500, val_rows=30)[0]
+    metrics = evaluate_fold("ridge", train_df, fold, horizon=1, step=1)
+    assert metrics.n_samples == 30  # every validation hour, first one included
+
+
+def test_cv_horizon_setting_is_used(cv_features, cv_spec, monkeypatch):
+    from cuad.config.settings import get_settings
+
+    monkeypatch.setenv("PANELCAST_CV_HORIZON", "6")
+    get_settings.cache_clear()
+    try:
+        result = run_cv_evaluation(
+            "ridge", cv_features, cv_spec, n_folds=1, min_train_rows=500, val_rows=30, step=12
+        )
+    finally:
+        get_settings.cache_clear()
+    assert result.horizon == 6
+    # origins val_start-1, +11, +23 (the last forecasts hours +24..+29, the window's end)
+    assert result.folds[0].n_samples == 3 * 6
+
+
 def test_generate_folds_insufficient_rows():
     with pytest.raises(ValueError, match="Need"):
         generate_folds(100, n_folds=5, min_train_rows=4032, val_rows=168)

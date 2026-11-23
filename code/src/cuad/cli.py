@@ -46,6 +46,10 @@ def main(argv: list[str] | None = None) -> int:
     p_cv_eval.add_argument("--agent", default=None, help="Single agent (default: full panel)")
     p_cv_eval.add_argument("--folds", type=int, default=None)
     p_cv_eval.add_argument("--step", type=int, default=None)
+    p_cv_eval.add_argument(
+        "--horizon", type=int, default=None,
+        help="Hours ahead scored per origin (default PANELCAST_CV_HORIZON=24)",
+    )
     p_cv_eval.add_argument("--fast", action="store_true", help="Fewer folds / coarser step for dev")
 
     p_cv_tune = sub.add_parser("cv-tune", help="Hyperparameter tuning via time-series CV")
@@ -221,10 +225,11 @@ def main(argv: list[str] | None = None) -> int:
                 step=args.step or (48 if args.fast else None),
                 min_train_rows=500 if args.fast else None,
                 val_rows=100 if args.fast else None,
+                horizon=args.horizon,
             )
             print(cv.model_dump_json(indent=2))
         else:
-            payload = run_cv_eval_all(agents=agents, fast=args.fast)
+            payload = run_cv_eval_all(agents=agents, fast=args.fast, horizon=args.horizon)
             print(f"Wrote {s.results_dir / 'cv_eval.json'}")
             for row in payload["agents"]:
                 agg = row["aggregate"]
