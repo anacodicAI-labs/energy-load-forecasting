@@ -50,6 +50,7 @@ class FoundationTSAgent(BaseAgent):
             dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
             self._pipeline = BaseChronosPipeline.from_pretrained(model_id, device_map=device, torch_dtype=dtype)
             self._provider = f"chronos:{model_id}@{device}"
+            self.device = device
             self._load_error = None
         except Exception as exc:
             self._pipeline = None

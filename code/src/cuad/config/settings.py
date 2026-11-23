@@ -113,6 +113,13 @@ class Settings(BaseSettings):
     # the hours right after midnight; for those set eval_origin_hour=none and
     # an eval_roll_step that is not a multiple of 24 (e.g. 23).
     eval_horizons: str = Field(default="24", validation_alias="PANELCAST_EVAL_HORIZONS")
+    # 95 % confidence intervals on every reported metric: moving-block
+    # bootstrap over consecutive forecast origins. A block of 7 daily origins
+    # keeps a week (and a multi-day heatwave) together, so dependence across
+    # neighbouring days widens the interval instead of being ignored. 1 = whole
+    # origins drawn independently.
+    eval_bootstrap_block_days: int = Field(default=7, validation_alias="PANELCAST_EVAL_BOOTSTRAP_BLOCK_DAYS")
+    eval_bootstrap_n: int = Field(default=1000, validation_alias="PANELCAST_EVAL_BOOTSTRAP_N")
 
     @property
     def data_dir(self) -> Path:
@@ -171,6 +178,11 @@ class Settings(BaseSettings):
 
     def eval_horizon_list(self) -> list[int]:
         return [int(x.strip()) for x in self.eval_horizons.split(",") if x.strip()]
+
+    def bootstrap_block_origins(self, spacing_h: int) -> int:
+        """Bootstrap block length in forecast origins, for origins ``spacing_h`` hours apart."""
+        days = max(1, int(self.eval_bootstrap_block_days))
+        return max(1, round(days * 24 / max(1, int(spacing_h))))
 
 
 @lru_cache

@@ -9,6 +9,8 @@ One table per horizon, one row per (split, origin, lead):
     timestamp    UTC timestamp of the forecast hour
     y_true       observed load
     vol24        24 h rolling std of load known at issue time (load_roll_std_24 at the origin)
+    regime       the hour's operating regime (event_flag: holiday / heatwave /
+                 cold_snap, else "normal"); reporting only, no model reads it
     pred__<m>    panel member m's forecast (what it returned, fallbacks included;
                  NaN if it raised)
     status__<m>  "" if usable, else "error" / "stub" / "fallback"
@@ -56,7 +58,7 @@ def hardware_summary() -> dict:
 
     info = {
         "platform": platform.platform(),
-        "processor": platform.processor() or platform.machine(),
+        "processor": _cpu_model() or platform.processor() or platform.machine(),
         "cpu_count": os.cpu_count(),
         "nslots": os.environ.get("NSLOTS"),  # cores granted by SGE (-pe omp N)
         "gpu": None,
@@ -71,6 +73,22 @@ def hardware_summary() -> dict:
     return info
 
 
+def _cpu_model() -> str | None:
+    """The CPU's marketing name (Linux /proc/cpuinfo, macOS sysctl), for Table 5."""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as f:
+            for line in f:
+                if line.lower().startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or None
+    except Exception:
+        return None
+
+
 def _git_commit() -> str | None:
     try:
         out = subprocess.run(
@@ -80,6 +98,18 @@ def _git_commit() -> str | None:
         return out.stdout.strip() or None
     except Exception:
         return None
+
+
+def regime_label(flag: Any) -> str:
+    """event_flag -> regime name; missing means a normal hour."""
+    if flag is None or (isinstance(flag, float) and math.isnan(flag)) or flag is pd.NA:
+        return "normal"
+    return str(flag)
+
+
+def member_device(agent: Any) -> str:
+    """Where a fitted member runs: its ``device`` attribute (torch members), else cpu."""
+    return str(getattr(agent, "device", None) or "cpu")
 
 
 def store_paths(directory: Path | str, horizon: int) -> tuple[Path, Path]:
@@ -103,6 +133,7 @@ def _panel_block(
         window = target_df.iloc[o: o + horizon]
         ts = list(pd.to_datetime(window["timestamp"], utc=True)) if has_ts else [pd.NaT] * horizon
         vol = float(target_df["load_roll_std_24"].iloc[o]) if "load_roll_std_24" in target_df.columns else math.nan
+        flags = window["event_flag"].tolist() if "event_flag" in window.columns else [None] * horizon
         block = [
             {
                 "split": split,
@@ -112,6 +143,7 @@ def _panel_block(
                 "timestamp": ts[k],
                 "y_true": float(window["load_mw"].iloc[k]),
                 "vol24": vol,
+                "regime": regime_label(flags[k]),
             }
             for k in range(horizon)
         ]
@@ -210,6 +242,7 @@ def generate_forecasts(
         "region": spec.region,
         "panel": names,
         "fit_seconds": {a.name: getattr(a, "fit_seconds", None) for a in panel},
+        "devices": {a.name: member_device(a) for a in panel},
         "origins": {
             "origin_hour_local": s.origin_hour(),
             "spacing_h": spacing,
