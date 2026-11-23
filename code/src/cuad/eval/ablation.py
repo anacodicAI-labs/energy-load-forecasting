@@ -22,10 +22,13 @@ from cuad.uncertainty.conformal import (
     aci_by_lead,
     apply_constant_width,
     apply_interval,
+    apply_per_lead,
     apply_two_sided,
     fit_constant_width,
+    fit_per_lead,
     fit_split_conformal,
     fit_two_sided,
+    resolve_beta,
 )
 from cuad.uncertainty.disagreement import spread
 
@@ -96,8 +99,10 @@ def run_agent_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[str, A
     for label, agents in combinations.items():
         cal_p, cal_s, cal_y = _flatten(cal_runs, set(agents))
         point, disp, y_true = _flatten(test_runs, set(agents))
-        q = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha)
-        iv = apply_interval(point, disp, q, alpha=s.alpha)
+        # The default CUAD interval, re-fitted for this panel: beta from its own
+        # calibration spreads, one factor per lead time.
+        beta = resolve_beta(s.spread_beta, cal_s)
+        iv = apply_per_lead(point, disp, fit_per_lead(cal_p, cal_s, cal_y, horizon, s.alpha, beta=beta), alpha=s.alpha)
         # R2 only; adjusted R^2 for the ensembles is in the benchmark table.
         results.append({
             "Variant": label,
@@ -118,29 +123,35 @@ def run_conformal_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[st
     point, disp, y_true = _flatten(test_runs)
 
     results = []
+    beta = resolve_beta(s.spread_beta, cal_s)
 
-    # 1. Split Conformal
-    q_split = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha)
-    iv = apply_interval(point, disp, q_split, alpha=s.alpha)
-    results.append({"Mode": "Split Conformal", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
+    # 1. CUAD default: split conformal, one factor per lead time
+    lead_cal = fit_per_lead(cal_p, cal_s, cal_y, horizon, s.alpha, beta=beta)
+    iv = apply_per_lead(point, disp, lead_cal, alpha=s.alpha)
+    results.append({"Mode": "Split Conformal, per lead (CUAD)", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
 
-    # 2. Two-sided Conformal
-    q_lo, q_hi = fit_two_sided(cal_p, cal_s, cal_y, s.alpha)
-    iv = apply_two_sided(point, disp, q_lo, q_hi, alpha=s.alpha)
+    # 2. Split conformal, one factor pooled over all leads
+    q_split = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha, beta=beta)
+    iv = apply_interval(point, disp, q_split, alpha=s.alpha, beta=beta)
+    results.append({"Mode": "Split Conformal, pooled", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
+
+    # 3. Two-sided Conformal
+    q_lo, q_hi = fit_two_sided(cal_p, cal_s, cal_y, s.alpha, beta=beta)
+    iv = apply_two_sided(point, disp, q_lo, q_hi, alpha=s.alpha, beta=beta)
     results.append({"Mode": "Two-sided Conformal", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
 
-    # 3. Adaptive Conformal (ACI)
+    # 4. Adaptive Conformal (ACI)
     aci_lo, aci_hi = aci_by_lead(
-        (cal_p, cal_s, cal_y), (point, disp, y_true), horizon, s.eval_roll_step, s.alpha, s.aci_gamma
+        (cal_p, cal_s, cal_y), (point, disp, y_true), horizon, s.eval_roll_step, s.alpha, s.aci_gamma, beta=beta
     )
     results.append({"Mode": "Adaptive Conformal (ACI)", **_interval_metrics(y_true, aci_lo, aci_hi, s.alpha)})
 
-    # 4. Constant Width Conformal (Naive CP)
+    # 5. Constant Width Conformal (Naive CP)
     q_const = fit_constant_width(cal_p, cal_y, s.alpha)
     iv = apply_constant_width(point, q_const, alpha=s.alpha)
     results.append({"Mode": "Constant Width CP", **_interval_metrics(y_true, iv.lo, iv.hi, s.alpha)})
 
-    # 5. Direct Quantile Regression (No CP): the quantile agent's own bands,
+    # 6. Direct Quantile Regression (No CP): the quantile agent's own bands,
     # fit once and forecast at the same test origins.
     qr = fit_agent("quantile", train_df, horizon)
     history = pd.concat([train_df, cal_df], ignore_index=True)
@@ -158,4 +169,4 @@ def run_conformal_ablation(features: pd.DataFrame, horizon: int = 24) -> dict[st
     if qr_y:
         results.append({"Mode": "Direct Quantile Regression", **_interval_metrics(qr_y, qr_lo, qr_hi, s.alpha)})
 
-    return {"results": results}
+    return {"results": results, "beta": beta, "q_hat_by_lead": list(lead_cal.q_hat)}

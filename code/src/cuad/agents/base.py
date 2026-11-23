@@ -53,6 +53,17 @@ FEATURE_COLS = [
     "temp_x_hour",
 ]
 
+# Features computed from the load series itself. During a multi-step forecast
+# these come from the recursion (past load + the agent's own predictions),
+# never from the forecast hours' rows, which would leak the actual load.
+LOAD_DERIVED_PREFIXES = ("load_lag_", "load_roll_", "load_diff_")
+
+# Everything else is known for the hours being forecast under the evaluation
+# protocol: calendar and Fourier terms always, weather because the benchmark
+# uses OBSERVED weather over the horizon (a perfect weather forecast; see
+# README "Forecast protocol").
+EXOGENOUS_COLS = [c for c in FEATURE_COLS if not c.startswith(LOAD_DERIVED_PREFIXES)]
+
 
 @dataclass
 class AgentConfig:
@@ -63,12 +74,20 @@ class AgentConfig:
 
 class BaseAgent(ABC):
     name: str
+    fit_seconds: float | None = None  # set by agents.tools.fit_agent
 
     @abstractmethod
     def fit(self, X: pd.DataFrame, y: pd.Series, cfg: AgentConfig) -> BaseAgent: ...
 
     @abstractmethod
-    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput: ...
+    def predict(self, X: pd.DataFrame, horizon: int, future: pd.DataFrame | None = None) -> AgentOutput:
+        """Forecast the ``horizon`` hours after the last row of ``X``.
+
+        ``X`` is the context: feature rows plus observed ``load_mw``, ending
+        just before the first forecast hour. ``future`` (optional) holds the
+        rows OF the forecast hours, in order; agents that use exogenous
+        features read only ``EXOGENOUS_COLS`` from it. Univariate agents ignore it.
+        """
 
     def _recursive_multi_step(
         self,
@@ -76,21 +95,26 @@ class BaseAgent(ABC):
         horizon: int,
         predict_fn: Callable[[pd.DataFrame], float],
         history: pd.Series | None = None,
+        future: pd.DataFrame | None = None,
     ) -> list[float]:
         """Recursive (autoregressive) multi-step forecasting.
 
         For each step h in [1..horizon]:
           1. Copies the last known feature row.
-          2. Updates lag/rolling features from a growing buffer of past + predicted values.
-          3. Advances calendar features (hour, sin/cos) cyclically.
+          2. Updates lag/rolling/diff features from a growing buffer of past +
+             predicted load.
+          3. Sets the exogenous features (weather, calendar, Fourier) for hour h:
+             from ``future`` row h when given, so the forecast hour carries its
+             own weather, day of week, month and holiday flag. Only
+             EXOGENOUS_COLS are read from ``future``; a missing value keeps the
+             last observed one. Without ``future`` (or past its end) weather is
+             held at the last observed row and only the hour advances.
           4. Calls predict_fn(row_df) -> float to get the h-step prediction.
-
-        This produces realistic diurnal curves instead of linear extrapolation.
-        Weather/calendar features not derivable from hour are held constant from
-        the last observed row — valid for 1–48h operational horizons.
         """
         preds: list[float] = []
         last_row = X.iloc[-1].copy()
+        fut = future.reset_index(drop=True) if future is not None and len(future) else None
+        exog = [c for c in EXOGENOUS_COLS if fut is not None and c in fut.columns and c in last_row.index]
 
         # Build history buffer: use lag columns to approximate recent load history
         hist_buf: list[float] = []
@@ -145,16 +169,23 @@ class BaseAgent(ABC):
             if "load_diff_24" in row.index and len(buf) >= 48:
                 row["load_diff_24"] = buf[-24] - buf[-48]
 
-            # --- Advance calendar features cyclically ---
-            new_hour = (base_hour + h + 1) % 24
-            if "hour" in row.index:
-                row["hour"] = new_hour
-            if "sin_hour" in row.index:
-                row["sin_hour"] = math.sin(2.0 * math.pi * new_hour / 24.0)
-            if "cos_hour" in row.index:
-                row["cos_hour"] = math.cos(2.0 * math.pi * new_hour / 24.0)
-            if "temp_x_hour" in row.index and "temp_c" in row.index:
-                row["temp_x_hour"] = float(row["temp_c"]) * new_hour
+            if fut is not None and h < len(fut):
+                # --- The forecast hour's own weather and calendar ---
+                for col in exog:
+                    value = fut.at[h, col]
+                    if pd.notna(value):
+                        row[col] = value
+            else:
+                # --- No future row: advance the hour, hold everything else ---
+                new_hour = (base_hour + h + 1) % 24
+                if "hour" in row.index:
+                    row["hour"] = new_hour
+                if "sin_hour" in row.index:
+                    row["sin_hour"] = math.sin(2.0 * math.pi * new_hour / 24.0)
+                if "cos_hour" in row.index:
+                    row["cos_hour"] = math.cos(2.0 * math.pi * new_hour / 24.0)
+                if "temp_x_hour" in row.index and "temp_c" in row.index:
+                    row["temp_x_hour"] = float(row["temp_c"]) * new_hour
 
             # Predict and buffer
             row_df = pd.DataFrame([row])

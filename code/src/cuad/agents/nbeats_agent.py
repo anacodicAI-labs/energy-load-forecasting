@@ -66,9 +66,11 @@ class NBEATSAgent(BaseAgent):
         return self
 
 
-    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
+    def predict(self, X: pd.DataFrame, horizon: int, future: pd.DataFrame | None = None) -> AgentOutput:
         t0 = time.perf_counter()
         y_hat: list[float] = []
+        # Per call: a predict failure must not mark later, successful calls.
+        error = self.fit_error
         if self.nf is not None:
             try:
                 prediction_df = None
@@ -82,18 +84,20 @@ class NBEATSAgent(BaseAgent):
                 )
 
             except Exception as exc:
-                self.fit_error = str(exc)
+                error = str(exc)
                 y_hat = []
-        
+
+        meta: dict = {"backend": "neuralforecast"}
         if not y_hat:
             hist = self.history if self.history is not None else pd.Series([10000.0])
             y_hat = self._multi_step(float(hist.iloc[-1]), hist, horizon)
+            meta = {"backend": "neuralforecast", "error": error or "no forecast", "fallback": "seasonal_naive"}
 
-        return AgentOutput(  
+        return AgentOutput(
             agent=self.name,
             y_hat=y_hat[:horizon],
             latency_ms=self._latency_ms(t0),
             cost_usd=None,
-            meta={"backend": "neuralforecast", "error": self.fit_error} if self.fit_error else {"backend": "neuralforecast"},
+            meta=meta,
         )
         

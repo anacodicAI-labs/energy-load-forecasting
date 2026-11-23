@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from cuad.data.sources import iso_ne
+from cuad.data.sources.calendar import LOCAL_TZ
+
+
+def _day_rows(day: date) -> list[dict]:
+    hours = pd.date_range(pd.Timestamp(day), periods=24, freq="h", tz=LOCAL_TZ)
+    return [{"BeginDate": h.isoformat(), "Load": 12_000.0 + h.hour} for h in hours]
+
+
+class _Resp:
+    def __init__(self, status: int, payload: dict | None = None) -> None:
+        self.status_code = status
+        self._payload = payload or {}
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _FakeSession:
+    """Stands in for requests.Session: serves one local day per URL."""
+
+    calls: list[str] = []
+    fail_days: set[str] = set()
+
+    def __init__(self) -> None:
+        self.auth = None
+
+    def mount(self, *args, **kwargs) -> None:
+        pass
+
+    def get(self, url: str, **kwargs) -> _Resp:
+        day_str = url.rsplit("/", 1)[-1]
+        _FakeSession.calls.append(day_str)
+        if day_str in _FakeSession.fail_days:
+            return _Resp(500)
+        day = date(int(day_str[:4]), int(day_str[4:6]), int(day_str[6:]))
+        return _Resp(200, {"HourlySystemLoads": {"HourlySystemLoad": _day_rows(day)}})
+
+
+@pytest.fixture
+def fake_api(monkeypatch):
+    _FakeSession.calls = []
+    _FakeSession.fail_days = set()
+    monkeypatch.setattr(iso_ne.requests, "Session", _FakeSession)
+    return _FakeSession
+
+
+def _write_cache(raw_dir, first: date, last: date) -> None:
+    rows = [r for d in pd.date_range(first, last, freq="D") for r in _day_rows(d.date())]
+    df = iso_ne._normalize_load_df(pd.DataFrame(rows)).assign(region="ISO-NE")
+    path = raw_dir / "iso_ne" / f"load_{first}_{last}.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(path, index=False)
+
+
+def _fetch(raw_dir, start: date, end: date, **kw):
+    return iso_ne.fetch_iso_ne_load(start, end, raw_dir=raw_dir, username="u", password="p", **kw)
+
+
+def test_year_chunks():
+    assert iso_ne._year_chunks(date(2019, 6, 1), date(2021, 2, 1)) == [
+        (date(2019, 6, 1), date(2019, 12, 31)),
+        (date(2020, 1, 1), date(2020, 12, 31)),
+        (date(2021, 1, 1), date(2021, 2, 1)),
+    ]
+
+
+def test_covering_cache_is_reused_and_only_new_years_fetched(tmp_path, fake_api):
+    # An older multi-year cache covers 2021; only the 2020 days need the API.
+    _write_cache(tmp_path, date(2021, 1, 1), date(2021, 1, 5))
+    df = _fetch(tmp_path, date(2020, 12, 30), date(2021, 1, 2))
+
+    assert fake_api.calls == ["20201230", "20201231"]
+    assert len(df) == 4 * 24
+    local_days = sorted(set(df["timestamp"].dt.tz_convert(LOCAL_TZ).dt.date))
+    assert local_days == [date(2020, 12, 30), date(2020, 12, 31), date(2021, 1, 1), date(2021, 1, 2)]
+    # Per-year chunks and the full range are cached for next time.
+    assert (tmp_path / "iso_ne" / "load_2020-12-30_2020-12-31.csv").is_file()
+    assert (tmp_path / "iso_ne" / "load_2020-12-30_2021-01-02.csv").is_file()
+
+
+def test_second_call_needs_no_api_or_credentials(tmp_path, fake_api):
+    _fetch(tmp_path, date(2020, 12, 30), date(2021, 1, 2))
+    fake_api.calls = []
+    df = iso_ne.fetch_iso_ne_load(date(2020, 12, 30), date(2021, 1, 2), raw_dir=tmp_path)
+    assert fake_api.calls == []
+    assert len(df) == 4 * 24
+
+
+def test_year_with_a_failed_day_is_returned_but_not_cached(tmp_path, fake_api, capsys):
+    fake_api.fail_days = {"20201231"}
+    df = _fetch(tmp_path, date(2020, 12, 30), date(2021, 1, 1))
+
+    assert len(df) == 2 * 24  # 2020-12-30 and 2021-01-01; the failed day is a gap
+    assert "WARNING" in capsys.readouterr().out
+    assert not (tmp_path / "iso_ne" / "load_2020-12-30_2020-12-31.csv").exists()
+    assert (tmp_path / "iso_ne" / "load_2021-01-01_2021-01-01.csv").is_file()
+    assert not (tmp_path / "iso_ne" / "load_2020-12-30_2021-01-01.csv").exists()
+
+    # Next run retries only the year that had the failure.
+    fake_api.fail_days = set()
+    fake_api.calls = []
+    df = _fetch(tmp_path, date(2020, 12, 30), date(2021, 1, 1))
+    assert fake_api.calls == ["20201230", "20201231"]
+    assert len(df) == 3 * 24
+
+
+def test_missing_credentials_raise_only_when_a_fetch_is_needed(tmp_path, fake_api):
+    with pytest.raises(RuntimeError, match="credentials missing"):
+        iso_ne.fetch_iso_ne_load(date(2021, 1, 1), date(2021, 1, 2), raw_dir=tmp_path)

@@ -154,7 +154,7 @@ class LSTMAgent(BaseAgent):
             self._net.model = None
         return self
 
-    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
+    def predict(self, X: pd.DataFrame, horizon: int, future: pd.DataFrame | None = None) -> AgentOutput:
         t0 = time.perf_counter()
         hist = X["load_mw"] if "load_mw" in X.columns else self.history
         hist_tail = hist.tail(self.lookback) if hist is not None else pd.Series([10000.0])
@@ -162,13 +162,16 @@ class LSTMAgent(BaseAgent):
             y_hat = self._net.predict(horizon, recent_y=hist)
         except ImportError:
             y_hat = []
+        meta = {"backend": "pytorch" if self._net.model is not None else "ar_fallback"}
         if not y_hat:
             y1 = float(hist_tail.iloc[-1])
             y_hat = self._multi_step(y1, hist_tail, horizon)
+            # Not an LSTM forecast: flagged so the panel excludes it.
+            meta = {"backend": "ar_fallback", "fallback": "seasonal_naive (no trained LSTM)"}
         return AgentOutput(
             agent=self.name,
             y_hat=y_hat,
             latency_ms=self._latency_ms(t0),
             cost_usd=None,
-            meta={"backend": "pytorch" if self._net.model is not None else "ar_fallback"},
+            meta=meta,
         )

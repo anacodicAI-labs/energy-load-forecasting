@@ -1,0 +1,4 @@
+# Datasets, runs and results staged by nb_setup.use_sandbox()
+_sandbox/
+__pycache__/
+.ipynb_checkpoints/

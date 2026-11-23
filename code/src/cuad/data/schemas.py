@@ -44,6 +44,9 @@ class SplitSpec(BaseModel):
     rule: str = "temporal_only_no_shuffle"
     leakage_audit: str = "pending"
     config_hash: str = ""
+    # Thresholds behind event_flag, fitted on the train split only (see
+    # cuad.data.regimes). None when there was no temperature to fit them on.
+    regime_thresholds: dict[str, float | None] = Field(default_factory=dict)
 
 
 class LeakageReport(BaseModel):
@@ -64,7 +67,11 @@ class Interval(BaseModel):
     alpha: float
     lo: list[float]
     hi: list[float]
+    # Scale factor. With per-lead calibration this is the MEAN of the factors,
+    # a summary only; the factors are in q_hat_by_lead (index 0 = lead 1).
     q_hat: float
+    q_hat_by_lead: list[float] | None = None
+    beta: float | None = None  # spread floor in MW; None for modes without a spread
 
 
 class Attribution(BaseModel):

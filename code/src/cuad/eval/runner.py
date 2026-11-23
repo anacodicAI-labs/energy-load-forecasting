@@ -9,16 +9,14 @@ import pandas as pd
 from cuad.agents.base import FEATURE_COLS
 from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
 from cuad.config.settings import get_settings
-from cuad.eval.baselines import run_baseline, train_eval_panel
-from cuad.eval.metrics import bootstrap_ci, mape
-from cuad.eval.metrics import point_metrics, winkler, picp, pinaw, energy_score, dm_test
+from cuad.eval.forecast_store import generate_forecasts, hardware_summary, load_forecasts
+from cuad.eval.metrics import bootstrap_ci, energy_score, mape, picp, pinaw, point_metrics, winkler
 from cuad.eval.results import write_results
+from cuad.eval.store_eval import evaluate_store
 
-BASELINES = ("seasonal_naive", "sarima", "quantile", "lightgbm_only", "ets", "prophet", "nbeats", "constant_width", "cuad")
+__all__ = ["evaluate", "score_row", "run_evaluation", "run_benchmark", "hardware_summary", "forecasts_dir"]
 
-# Which single agent each non-ensemble benchmark method runs, so the adjusted-R^2
-# predictor count can be looked up in EXOGENOUS_FEATURE_AGENTS. Methods absent
-# here are either ensembles (handled in _n_predictors) or univariate.
+# Which single agent each legacy per-method name runs (adjusted-R^2 predictor count).
 _METHOD_AGENT: dict[str, str] = {
     "lightgbm_only": "lightgbm",
     "quantile": "quantile",
@@ -29,7 +27,12 @@ _METHOD_AGENT: dict[str, str] = {
 }
 
 # Methods that run the whole configured panel rather than one agent.
-_ENSEMBLE_METHODS = frozenset({"cuad", "cuad_aci", "constant_width"})
+_ENSEMBLE_METHODS = frozenset({"cuad", "cuad_pooled", "cuad_aci", "constant_width"})
+
+
+def forecasts_dir(settings=None) -> Path:
+    """Where the forecast stores live: results/forecasts/h<H>.parquet (+ .meta.json)."""
+    return (settings or get_settings()).results_dir / "forecasts"
 
 
 def _n_predictors(method: str, features: pd.DataFrame) -> int:
@@ -51,24 +54,19 @@ def _n_predictors(method: str, features: pd.DataFrame) -> int:
     return present if agent in EXOGENOUS_FEATURE_AGENTS else 0
 
 
-def evaluate(
+def score_row(
     method: str,
-    horizon: int = 24,
-    dataset: str = "iso_ne",
+    horizon: int,
+    raw: dict,
     *,
-    raw: dict | None = None,
+    n_predictors: int,
+    dataset: str = "iso_ne",
+    alpha: float = 0.1,
+    seed: int = 42,
 ) -> dict:
-    s = get_settings()
-    if not s.features_path.is_file():
-        from cuad.data.feature_builder import build_dataset
-        build_dataset(s)
-    features = pd.read_parquet(s.features_path)
-
-    if raw is None:
-        raw = run_baseline(method, features, horizon)
+    """One benchmark row from {"y_true", "point"[, "lo", "hi"]}: point and interval metrics."""
     y_true = raw["y_true"]
     y_hat = raw["point"]
-    n_predictors = _n_predictors(method, features)
     row: dict = {
         "method": method,
         "horizon": horizon,
@@ -83,114 +81,95 @@ def evaluate(
         value = row.get(key)
         if isinstance(value, float) and not math.isfinite(value):
             row[key] = None
-    mape_lower, mape_upper = bootstrap_ci(
-        mape,
-        [y_true, y_hat],
-        horizon=horizon,
-        seed=s.seed,
-    )
-    row["MAPE_CI_lower"] = mape_lower
-    row["MAPE_CI_upper"] = mape_upper
+    row["MAPE_CI_lower"], row["MAPE_CI_upper"] = bootstrap_ci(mape, [y_true, y_hat], horizon=horizon, seed=seed)
 
     if "lo" in raw and "hi" in raw:
-        lo = raw["lo"]
-        hi = raw["hi"]
+        lo, hi = raw["lo"], raw["hi"]
         row["PICP"] = picp(y_true, lo, hi)
         row["PINAW"] = pinaw(y_true, lo, hi)
-        row["Winkler"] = winkler(y_true, lo, hi, alpha=s.alpha)
+        row["Winkler"] = winkler(y_true, lo, hi, alpha=alpha)
         row["Energy_Score"] = energy_score(y_true, lo, hi)
-        picp_lower, picp_upper = bootstrap_ci(
-            picp,
-            [y_true, lo, hi],
-            horizon=horizon,
-            seed=s.seed,
-        )
-        row["PICP_CI_lower"] = picp_lower
-        row["PICP_CI_upper"] = picp_upper
+        row["PICP_CI_lower"], row["PICP_CI_upper"] = bootstrap_ci(picp, [y_true, lo, hi], horizon=horizon, seed=seed)
     else:
-        row["PICP"] = None
-        row["PINAW"] = None
-        row["Winkler"] = None
-        row["Energy_Score"] = None
-        row["PICP_CI_lower"] = None
-        row["PICP_CI_upper"] = None
+        for key in ("PICP", "PINAW", "Winkler", "Energy_Score", "PICP_CI_lower", "PICP_CI_upper"):
+            row[key] = None
     return row
 
 
-def run_evaluation(*, write_table: bool = True) -> dict:
+def evaluate(
+    method: str,
+    horizon: int = 24,
+    dataset: str = "iso_ne",
+    *,
+    raw: dict | None = None,
+) -> dict:
+    """Score one method through the per-method path (``eval.baselines.run_baseline``).
+
+    The benchmark itself goes through the forecast store (``run_evaluation``);
+    this stays for notebooks and one-off checks.
+    """
+    from cuad.eval.baselines import run_baseline
+
     s = get_settings()
-    horizons = [1, 4, 12, 24, 48]
-    all_rows = []
-    # Check that feature data exists
     if not s.features_path.is_file():
         from cuad.data.feature_builder import build_dataset
         build_dataset(s)
-        
     features = pd.read_parquet(s.features_path)
-    
-    for h in horizons:
-        horizon_rows = []
-        raw_by_method = {}
-        panel = None  # trained once per horizon, shared by constant_width and cuad
-        for name in BASELINES:
-            try:
-                kwargs = {}
-                if name in ("constant_width", "cuad"):
-                    if panel is None:
-                        panel = train_eval_panel(features, h)
-                    kwargs["trained_panel"] = panel
-                raw = run_baseline(name, features, h, **kwargs)
-                raw_by_method[name] = raw
-                row = evaluate(name, horizon=h, raw=raw)
-                horizon_rows.append(row)
-                if name == "cuad" and "aci_lo" in raw:
-                    # Same CUAD forecasts, ACI intervals instead of split conformal.
-                    aci_raw = {"y_true": raw["y_true"], "point": raw["point"],
-                               "lo": raw["aci_lo"], "hi": raw["aci_hi"]}
-                    raw_by_method["cuad_aci"] = aci_raw
-                    horizon_rows.append(evaluate("cuad_aci", horizon=h, raw=aci_raw))
-            except Exception as e:
-                print(f"Error evaluating {name} at horizon {h}: {e}")
-                
-        # Run Diebold-Mariano test comparing CUAD to each baseline
-        cuad_row = next((r for r in horizon_rows if r["method"] == "cuad"), None)
-        if cuad_row is not None:
-            try:
-                cuad_raw = raw_by_method["cuad"]
-                cuad_point = cuad_raw["point"]
-                y_true = cuad_raw["y_true"]
-                
-                for row in horizon_rows:
-                    if row["method"] in ("cuad", "cuad_aci"):  # same point forecast
-                        row["DM_p_value"] = None
-                        row["DM_stat"] = None
-                        continue
-                    
-                    try:
-                        base_raw = raw_by_method[row["method"]]
-                        base_point = base_raw["point"]
-                        dm_res = dm_test(y_true, cuad_point, base_point, h=h, crit="MAE")
-                        row["DM_p_value"] = dm_res["p_value"]
-                        row["DM_stat"] = dm_res["DM_stat"]
-                    except Exception as e:
-                        row["DM_p_value"] = None
-                        row["DM_stat"] = None
-            except Exception as e:
-                print(f"Error running DM test at horizon {h}: {e}")
-                
-        all_rows.extend(horizon_rows)
-        
-    payload = {"dataset": s.data_region, "rows": all_rows}
-    out = s.project_root / "results" / "cuad_metrics.json"
-    out.parent.mkdir(exist_ok=True)
+    if raw is None:
+        raw = run_baseline(method, features, horizon)
+    return score_row(
+        method, horizon, raw,
+        n_predictors=_n_predictors(method, features), dataset=dataset, alpha=s.alpha, seed=s.seed,
+    )
+
+
+def run_evaluation(*, write_table: bool = True, from_store: bool = False) -> dict:
+    """The benchmark: for each horizon, build (or read) the forecast store, then score it.
+
+    ``from_store=False`` (default) trains the panel once per horizon, writes
+    ``results/forecasts/h<H>.parquet`` and its ``.meta.json``, then evaluates.
+    ``from_store=True`` only evaluates existing stores: no data, no training,
+    so it can re-score SCC output anywhere.
+    """
+    s = get_settings()
+    out_dir = forecasts_dir(s)
+    features = None
+    if not from_store:
+        if not s.features_path.is_file():
+            from cuad.data.feature_builder import build_dataset
+            build_dataset(s)
+        features = pd.read_parquet(s.features_path)
+
+    all_rows: list[dict] = []
+    cuad_details: dict[str, dict] = {}
+    hardware = None
+    for h in s.eval_horizon_list():
+        if from_store:
+            store, meta = load_forecasts(out_dir, h)
+        else:
+            store, meta = generate_forecasts(features, h, settings=s, save_dir=out_dir)
+        rows, details = evaluate_store(store, meta, s)
+        all_rows.extend(rows)
+        cuad_details[str(h)] = details
+        hardware = meta.get("hardware")
+        for name, reason in details["baseline_errors"].items():
+            print(f"Error evaluating {name} at horizon {h}: {reason}")
+
+    payload = {
+        "dataset": s.data_region,
+        "rows": all_rows,
+        "cuad_details": cuad_details,
+        "hardware": hardware,  # where the forecasts were made
+    }
+    out = s.results_dir / "cuad_metrics.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    
+
     if write_table:
         write_results(all_rows)
     return payload
 
 
 def run_benchmark() -> Path:
-    payload = run_evaluation(write_table=True)
-    md = get_settings().project_root / "results" / "RESULTS.md"
-    return md
+    run_evaluation(write_table=True)
+    return get_settings().results_dir / "RESULTS.md"

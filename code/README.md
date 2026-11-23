@@ -69,8 +69,8 @@ cd code
 python3 -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
-pip install -e ".[dev]"          # core + dev deps
-# pip install -e ".[dev,dl,foundation]"  # + LSTM + Chronos
+pip install -e ".[dev,dl,foundation]"   # the paper's seven-model panel (LSTM, N-BEATS, Chronos)
+# pip install -e ".[dev]"              # core only: then remove lstm / foundation_ts from the panel
 
 cp ../.env.example .env          # add API credentials if available
 ```
@@ -182,6 +182,7 @@ cuad-stlf/
 │   ├── raw/                       cached API responses (gitignored)
 │   └── processed/                 features.parquet + splits.json
 │
+├── notebooks/                     interactive walkthroughs (see notebooks/README.md)
 ├── runs/                          per-run audit bundles (gitignored)
 ├── results/                       evaluation outputs (gitignored)
 ├── saved_models/                  persisted agent checkpoints (gitignored)
@@ -192,21 +193,23 @@ cuad-stlf/
 
 ## Model Panel (Agents)
 
-All agents implement a common [`BaseAgent`](src/cuad/agents/base.py) interface with `fit(X, y, cfg)` and `predict(X, horizon)` methods and can be serialised / resumed with `save()` / `load()`.
+All agents implement a common [`BaseAgent`](src/cuad/agents/base.py) interface with `fit(X, y, cfg)` and `predict(X, horizon, future=None)` methods and can be serialised / resumed with `save()` / `load()`. `future` holds the forecast hours' weather and calendar rows (see [Forecast protocol](#forecast-protocol)).
 
 | Agent | Key | Notes |
 |-------|-----|-------|
 | Ridge Regression | `ridge` | L2-regularised linear baseline; always available |
 | LightGBM | `lightgbm` | Gradient-boosted trees; fast, strong default |
-| XGBoost | `xgboost` | Alternative GBDT; optional panel member |
-| LSTM | `lstm` | Sequence model with 168 h lookback; requires `torch` |
-| SARIMA | `sarima` | Seasonal ARIMA via statsmodels |
-| Quantile Regression | `quantile` | Scikit-learn `QuantileRegressor` |
-| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model |
+| XGBoost | `xgboost` | Alternative GBDT; requires the `xgboost` package |
+| LSTM | `lstm` | Univariate sequence model with 168 h lookback; requires `torch` |
+| SARIMA | `sarima` | Univariate seasonal ARIMA via statsmodels |
+| Quantile | `quantile` | LightGBM with a quantile loss (median + 5 % / 95 %) |
+| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model (`chronos-t5-tiny`), univariate |
 
-Default panel (from `.env`): `ridge, lightgbm, lstm, foundation_ts`
+An agent whose backend is missing does not silently become something else in the panel. Its output is flagged `meta.stub` (Chronos placeholder), `meta.fallback` (SARIMA/LSTM seasonal naive, XGBoost→LightGBM) or `meta.error`, and every flagged output is **excluded** from the point forecast and the disagreement for that origin (`uncertainty.aggregate.degraded_reason`). At least two usable forecasts are required. The benchmark records how often each member was excluded (`exclusions` in the CUAD result), and it stops if a member is unusable at every calibration origin.
 
-Configure via `PANELCAST_AGENTS_PANEL=ridge,lightgbm,xgboost` or similar.
+Default panel (the paper's seven): `ridge, lightgbm, xgboost, lstm, sarima, quantile, foundation_ts`. Configure via `PANELCAST_AGENTS_PANEL=ridge,lightgbm,xgboost` or similar.
+
+Chronos is `amazon/chronos-t5-tiny` by default (`PANELCAST_AGENTS_FOUNDATION_MODEL`; any T5 or Bolt checkpoint `BaseChronosPipeline` loads), run on the GPU when there is one (`PANELCAST_AGENTS_FOUNDATION_DEVICE=auto`), with 512 h of load history. The weights download from Hugging Face on first use; on a cluster whose compute nodes are offline, load the model once on a login node with `HF_HOME` pointing at project storage, then set `HF_HUB_OFFLINE=1` in jobs. If Chronos cannot load, the stub records why in `meta.reason`.
 
 ---
 
@@ -224,9 +227,11 @@ Features are built in [`feature_builder.py`](src/cuad/data/feature_builder.py) f
 | **Calendar** | `hour`, `dow`, `month`, `is_holiday`, `is_weekend` |
 | **Fourier time** | `sin_hour`, `cos_hour`, `sin_dow`, `cos_dow`, `sin_month`, `cos_month` |
 | **Interaction** | `temp_x_hour` |
-| **Event flag** | `holiday`, `heatwave` (temp ≥ 95th pct), `storm` (precip > 5 mm), `normal` |
+| **Regime label** (`event_flag`, reporting only) | `holiday` (federal holiday ± 1 day), `heatwave` (daily max ≥ train-split 95th pct, 2+ days), `cold_snap` (daily min ≤ train-split 5th pct, 2+ days), otherwise normal |
 
-Data splits: **70% train / 15% calibration / 15% test** (configurable). Splits are strictly temporal (no shuffling).
+Study period: **2019-01-01 → 2024-12-31** (`PANELCAST_DATA_START` / `_END`). Data splits are strictly temporal (no shuffling). The default `PANELCAST_DATA_SPLIT_MODE=calendar` cuts at US/Eastern midnight: **train 2019–2022, calibrate 2023, test 2024** (`PANELCAST_DATA_CAL_START` / `_TEST_START`). `split_mode=fraction` restores the 70 / 15 / 15 row split (`PANELCAST_DATA_TRAIN_FRAC` / `_CAL_FRAC`), which a short `--days` build needs. The regime thresholds are fitted on the train split only and saved in `splits.json` as `regime_thresholds`.
+
+ISO-NE load is downloaded one calendar year at a time and each year is cached (`data/raw/iso_ne/load_<first>_<last>.csv`), so an interrupted pull resumes and an older cache file that covers a year is reused. A year with any failed day is not cached, so the next run retries it.
 
 ### Weather provenance
 
@@ -260,26 +265,42 @@ Two caveats that remain open:
 
 A feature table built before `solar_wm2` existed stays usable — every consumer selects `[c for c in FEATURE_COLS if c in X.columns]`, so the column is skipped rather than fatal. Re-run `python main.py build-data` to pick it up.
 
+### Forecast protocol
+
+A forecast issued at origin *t* for the next *H* hours gets:
+
+- **context**: the 168 hours before *t*, features plus observed load
+- **future rows**: the *H* forecast hours' weather, calendar and Fourier features (`EXOGENOUS_COLS`). The weather is the **observed** weather, i.e. a perfect weather forecast. That's the usual benchmark protocol, and it keeps weather-forecast error out of the uncertainty being measured. Operational use would put numerical weather predictions here, and the intervals would widen.
+
+Exogenous agents forecast recursively. Each hour's load lags, rolling statistics and differences come from past load plus the agent's own earlier predictions, **never** from the future rows: `future_context()` drops every load-derived column, and the recursion only reads `EXOGENOUS_COLS`. Univariate agents (LSTM, SARIMA, Chronos) ignore the future rows. A call without future rows (e.g. `agents.tools.forecast`) holds weather at the last observed hour and advances only the hour.
+
+**Forecast origins.** Calibration and test forecasts are issued once per day at local (US/Eastern) midnight (`PANELCAST_EVAL_ORIGIN_HOUR=0`), located by timestamp so daylight saving does not move them, for the next 24 hours (`PANELCAST_EVAL_HORIZONS=24`). Lead h is therefore always the same clock hour, so the per-lead factor is also a per-hour-of-day factor. `PANELCAST_EVAL_ORIGIN_HOUR=none` switches to one origin every `PANELCAST_EVAL_ROLL_STEP` rows, which shorter horizons need (with a step that is not a multiple of 24, e.g. 23).
+
 ---
 
 ## Uncertainty & Conformal Calibration
 
-Inter-agent disagreement (standard deviation of panel predictions) is used as the spread signal `s`. The calibration split determines a scalar `q̂` such that the resulting prediction interval achieves the target coverage `1 - α`.
+Inter-agent disagreement (standard deviation of panel predictions) is used as the spread signal `s`. A floor `β` is added to it, so hours on which the models happen to agree cannot produce a near-zero scale. `β` is the median calibration spread by default (`PANELCAST_UNCERTAINTY_BETA`), fixed from calibration data only.
 
-Three conformal modes are available via `PANELCAST_UNCERTAINTY_MODE`:
+On the calibration split, every (origin, lead time `h`) gets the score `r = |y − ŷ| / (s + β)`. The default mode fits one factor per lead time: `q̂_h` is the `⌈(n_h+1)(1−α)⌉`-th smallest of lead `h`'s scores. At test time the interval is
+
+`[ŷ − q̂_h·(s + β),  ŷ + q̂_h·(s + β)]`
+
+so coverage holds at each lead time, not only on average over the horizon.
+
+Modes via `PANELCAST_UNCERTAINTY_MODE`:
 
 | Mode | Description |
 |------|-------------|
-| `split` | Standard split conformal — normalised residual quantile on cal split |
-| `constant` | Constant-width interval — absolute residual quantile |
-| `two_sided` | Asymmetric lower/upper conformal quantiles |
+| `per_lead` | **Default.** Split conformal, one factor per lead time |
+| `split` | Split conformal, one factor pooled over all lead times |
+| `constant` | Constant-width interval — absolute residual quantile, no spread |
+| `two_sided` | Separate lower/upper factors (pooled) |
 | `aci` | Adaptive Conformal Inference — online α adaptation via step size `gamma` |
 
-At test time the interval is: `[point − q̂·spread, point + q̂·spread]`
+All spread-scaled modes use the same `β`. Default: `alpha=0.1` (90% prediction interval).
 
-Default: `alpha=0.1` (90% prediction interval), `mode=split`.
-
-The mode applies to the live pipeline (`main.py run`, the API and MCP). The benchmark (`main.py eval`) reports both on the same panel forecasts: `cuad` (split conformal) and `cuad_aci` (ACI warmed up on the calibration split, one stream per lead time, each hour used only once it has been observed).
+The mode applies to the live pipeline (`main.py run`, the API and MCP). The benchmark (`main.py eval`) reports three intervals on the same panel forecasts: `cuad` (per lead time), `cuad_pooled` (one factor for all leads) and `cuad_aci` (ACI warmed up on the calibration split, one stream per lead time, each hour used only once it has been observed).
 
 ---
 
@@ -307,6 +328,26 @@ The mode applies to the live pipeline (`main.py run`, the API and MCP). The benc
 - **Diebold-Mariano (HLN)** — CUAD vs each baseline, MAE loss, at the row's horizon. `DM stat` > 0 means CUAD's errors are larger; < 0 means CUAD is more accurate
 - **Stratified coverage** — PICP broken down by hour, day-of-week, season, and event flag
 
+### Forecast store
+
+The benchmark is two steps. `python main.py forecast` trains the panel **once** per horizon. It then forecasts every calibration and test origin and runs the external baselines (seasonal naive, ETS, Prophet, N-BEATS). Everything is written to `results/forecasts/h<H>.parquet`, one row per (split, origin, lead) (schema in `cuad/eval/forecast_store.py`):
+
+- `y_true`, `vol24` (24 h load volatility known at issue time)
+- each member's forecast `pred__<m>`, status `status__<m>`, predict time `ms__<m>` and own quantiles `q<level>__<m>`
+- the baselines `base__<b>`
+
+`h<H>.meta.json` records the panel, fit times, origins, splits, settings, hardware and git commit.
+
+Everything after that reads only the store (`cuad/eval/store_eval.py`):
+- the benchmark rows (`<model>_alone` for each panel member, the baselines, `constant_width`, `cuad`, `cuad_pooled`, `cuad_aci`) and their DM tests
+- CUAD's β and per-lead factors
+- exclusions and cost
+- both ablations
+
+So re-scoring needs no data and no training. `tests/store/test_store_equivalence.py` checks that the store path reproduces the per-method path (`eval.baselines.run_baseline`) to 1e-9.
+
+A baseline that fails (missing package, or every forecast a fallback) is left out, and its reason is kept in `baseline_errors`. A panel member unusable at every calibration origin stops `forecast` before the test split.
+
 ---
 
 ## CLI Reference
@@ -314,14 +355,16 @@ The mode applies to the live pipeline (`main.py run`, the API and MCP). The benc
 | Command | Description |
 |---------|-------------|
 | `python main.py build-data` | Fetch/load raw data, build `features.parquet` + `splits.json` |
-| `python main.py build-data --days 365` | Limit to last N days |
+| `python main.py build-data --start 2019-01-01 --end 2024-12-31` | Explicit date range (default: the study period from settings) |
+| `PANELCAST_DATA_SPLIT_MODE=fraction python main.py build-data --days 365` | Last N days, split 70 / 15 / 15 |
 | `python main.py run` | Full R1→R5 pipeline (default: ISO-NE, 24 h horizon) |
 | `python main.py run --region PJM --horizon 48` | Custom region & horizon |
 | `python main.py run --dry-run` | Validate wiring without forecasting |
 | `python main.py run --from-run <id> --stage r3` | Resume from a prior run at stage R3 |
-| `python main.py eval` | Standard evaluation → `results/cuad_metrics.json` |
-| `python main.py eval --benchmark` | Full benchmark table |
-| `python main.py eval --ablation` | Agent & conformal mode ablation studies |
+| `python main.py forecast` | Train the panel once per horizon and write the forecast store `results/forecasts/h<H>.parquet` + `.meta.json` |
+| `python main.py eval` | `forecast`, then score the store → `results/cuad_metrics.json` (`rows`; `cuad_details` per horizon: β, per-lead q̂, exclusions, cost per member, origins; `hardware`) + `RESULTS.md` / `.tex` |
+| `python main.py eval --from-store` | Score existing stores only: no data, no training (e.g. on a laptop, from SCC output) |
+| `python main.py eval --ablation [--from-store]` | Agent (leave-one-out) & conformal-mode ablations, re-scored from the 24 h store |
 | `python main.py eval --multiregion` | Sweep across ISO-NE, PJM, MISO |
 | `python main.py cv-eval` | Walk-forward CV on train split (all agents) |
 | `python main.py cv-eval --agent ridge --fast` | Single agent, fast mode |
@@ -348,14 +391,23 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING` | `true` | Demo mode fallback |
 | `PANELCAST_DATA_WEATHER_STATION` | `BOS` | ICAO / station code |
 | `PANELCAST_DATA_LAGS` | `24,48,168` | Comma-separated lag hours |
-| `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction |
-| `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction |
-| `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,lstm,foundation_ts` | Active agents |
+| `PANELCAST_DATA_START` / `PANELCAST_DATA_END` | `2019-01-01` / `2024-12-31` | Study period build-data pulls |
+| `PANELCAST_DATA_SPLIT_MODE` | `calendar` | `calendar` (local-midnight boundaries) or `fraction` (row fractions) |
+| `PANELCAST_DATA_CAL_START` / `PANELCAST_DATA_TEST_START` | `2023-01-01` / `2024-01-01` | Calendar-split boundaries (US/Eastern midnight) |
+| `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction (`split_mode=fraction`) |
+| `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction (`split_mode=fraction`) |
+| `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,xgboost,lstm,sarima,quantile,foundation_ts` | Active agents |
+| `PANELCAST_AGENTS_FOUNDATION_MODEL` | `amazon/chronos-t5-tiny` | Chronos checkpoint (T5 or Bolt) |
+| `PANELCAST_AGENTS_FOUNDATION_DEVICE` | `auto` | `auto` (cuda if available) / `cpu` / `cuda` |
 | `PANELCAST_AGENTS_USE_TUNED_PARAMS` | `false` | Load params from `results/best_params.json` |
 | `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |
 | `PANELCAST_UNCERTAINTY_ALPHA` | `0.1` | Miscoverage rate (0.1 → 90% PI) |
-| `PANELCAST_UNCERTAINTY_MODE` | `split` | `split` / `constant` / `aci` |
+| `PANELCAST_UNCERTAINTY_MODE` | `per_lead` | `per_lead` / `split` / `constant` / `two_sided` / `aci` |
+| `PANELCAST_UNCERTAINTY_BETA` | `median` | Spread floor β: `median` / `p<percentile>` of calibration spreads, or MW |
 | `PANELCAST_UNCERTAINTY_ACI_GAMMA` | `0.005` | ACI step size |
+| `PANELCAST_EVAL_HORIZONS` | `24` | Horizons `eval` benchmarks, comma-separated |
+| `PANELCAST_EVAL_ORIGIN_HOUR` | `0` | Local hour of the daily forecast origin, or `none` for fixed-stride origins |
+| `PANELCAST_EVAL_ROLL_STEP` | `24` | Stride between origins when `PANELCAST_EVAL_ORIGIN_HOUR=none` |
 | `PANELCAST_CV_N_FOLDS` | `5` | Walk-forward CV folds |
 | `PANELCAST_CV_TUNE_METRIC` | `MAPE` | Tuning objective: `MAPE` / `RMSE` / `MAE` |
 | `PANELCAST_ORCH_RUNS_DIR` | `runs` | Audit bundle directory |

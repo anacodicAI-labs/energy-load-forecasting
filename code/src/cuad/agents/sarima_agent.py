@@ -41,10 +41,11 @@ class SARIMAAgent(BaseAgent):
                 self.model_res = None
         return self
 
-    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
+    def predict(self, X: pd.DataFrame, horizon: int, future: pd.DataFrame | None = None) -> AgentOutput:
         t0 = time.perf_counter()
         
         hist = X["load_mw"] if "load_mw" in X.columns else self.history
+        reason = "seasonal_naive (SARIMA not fitted)"
 
         # If we have a fitted SARIMAX model
         if self.model_res is not None:
@@ -65,10 +66,11 @@ class SARIMAAgent(BaseAgent):
                         latency_ms=self._latency_ms(t0),
                         cost_usd=None,
                     )
-            except Exception:
-                pass
-                
-        # Seasonal Naive fallback: repeat the last 24h
+            except Exception as exc:
+                reason = f"seasonal_naive (SARIMA forecast failed: {exc})"
+
+        # Seasonal Naive fallback: repeat the last 24h. Flagged as a fallback
+        # so the panel excludes it rather than counting it as SARIMA.
         if hist is not None and len(hist) >= 24:
             last_24 = list(hist.iloc[-24:])
             y_hat = []
@@ -83,4 +85,5 @@ class SARIMAAgent(BaseAgent):
             y_hat=y_hat,
             latency_ms=self._latency_ms(t0),
             cost_usd=None,
+            meta={"fallback": reason},
         )

@@ -26,17 +26,22 @@ import pandas as pd
 
 from cuad.agents.base import AgentConfig
 from cuad.agents.registry import AGENT_CLASSES, build_panel, create_agent, get_agent_hyperparams
-from cuad.agents.tools import fit_agent, predict_context, set_global_seeds
+from cuad.agents.tools import fit_agent, future_context, predict_context, set_global_seeds
 from cuad.config.settings import get_settings
 from cuad.data.schemas import AgentOutput
+from cuad.data.sources.calendar import LOCAL_TZ
 from cuad.data.splits import load_splits, slice_by_split
-from cuad.uncertainty.aggregate import combine
+from cuad.uncertainty.aggregate import MIN_PANEL, combine, degraded_reason
 from cuad.uncertainty.conformal import (
+    LeadCalibration,
     aci_by_lead,
     apply_constant_width,
     apply_interval,
+    apply_per_lead,
     fit_constant_width,
+    fit_per_lead,
     fit_split_conformal,
+    resolve_beta,
 )
 from cuad.uncertainty.disagreement import spread
 
@@ -58,6 +63,96 @@ _REFIT_METHODS = frozenset({"ets", "prophet"})
 
 # Set in each worker by _init_refit_worker: train + cal + test (timestamp, load_mw).
 _refit_history: pd.DataFrame | None = None
+
+# {agent: {reason: count}}: panel forecasts left out, per origin, and why.
+Exclusions = dict[str, dict[str, int]]
+# {agent: [predict ms, one per origin]}: forecast cost of the usable forecasts.
+Latencies = dict[str, list[float]]
+
+# Hours of history in each origin's context. Chronos reads up to 512; every
+# other member reads at most the last 168 (lags, LSTM lookback, seasonal naive).
+CONTEXT_HOURS = 512
+
+
+def forecast_origins(
+    target_df: pd.DataFrame,
+    horizon: int,
+    step: int,
+    origin_hour: int | None,
+) -> tuple[list[int], int]:
+    """Row positions in ``target_df`` where forecasts are issued, and their spacing.
+
+    With ``origin_hour`` (default 0 = local midnight, PANELCAST_EVAL_ORIGIN_HOUR)
+    there is one origin per day at that US/Eastern clock hour, found from the
+    timestamps so it stays put across daylight saving; spacing 24 h. Lead h is
+    then always the same clock hour. With None (or no timestamp column), every
+    ``step`` rows from the start, as before. Only origins with a full
+    ``horizon`` of truth after them are returned.
+    """
+    n = len(target_df)
+    if origin_hour is not None and "timestamp" in target_df.columns:
+        local_hour = pd.to_datetime(target_df["timestamp"], utc=True).dt.tz_convert(LOCAL_TZ).dt.hour.to_numpy()
+        return [int(i) for i in np.flatnonzero(local_hour == origin_hour) if i + horizon <= n], 24
+    step = max(1, step)
+    return list(range(0, n - horizon + 1, step)), step
+
+
+def _note_exclusion(exclusions: Exclusions | None, agent: str, reason: str) -> None:
+    if exclusions is not None:
+        per_agent = exclusions.setdefault(agent, {})
+        per_agent[reason] = per_agent.get(reason, 0) + 1
+
+
+def _panel_forecasts(
+    fitted_panel: list,
+    ctx: pd.DataFrame,
+    future: pd.DataFrame | None,
+    horizon: int,
+    exclusions: Exclusions | None = None,
+    latencies: Latencies | None = None,
+) -> list[AgentOutput]:
+    """Every fitted agent's forecast for one origin, usable ones only.
+
+    An agent that raises, or returns an error / stub / fallback forecast
+    (``aggregate.degraded_reason``), is left out of this origin's point and
+    disagreement rather than averaged in, and counted in ``exclusions``. The
+    usable forecasts' predict times go to ``latencies``.
+    """
+    outs: list[AgentOutput] = []
+    for agent in fitted_panel:
+        try:
+            out = agent.predict(ctx, horizon, future=future)
+        except Exception:
+            _note_exclusion(exclusions, agent.name, "error")
+            continue
+        reason = degraded_reason(out)
+        if reason:
+            _note_exclusion(exclusions, agent.name, reason)
+        else:
+            outs.append(out)
+            if latencies is not None:
+                latencies.setdefault(agent.name, []).append(float(out.latency_ms))
+    return outs
+
+
+def _origin_inputs(history: pd.DataFrame, target_df: pd.DataFrame, o: int, horizon: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(context, future) for origin o: the CONTEXT_HOURS before it, and the forecast hours' exogenous rows."""
+    recent = pd.concat([history.tail(CONTEXT_HOURS), target_df.iloc[:o]], ignore_index=True)
+    return predict_context(recent.tail(CONTEXT_HOURS)), future_context(target_df.iloc[o: o + horizon])
+
+
+def _cost_summary(fitted_panel: list, latencies: Latencies) -> dict[str, dict[str, float | int | None]]:
+    """Per member: fit seconds and predict ms per origin (paper Table 5)."""
+    out: dict[str, dict[str, float | int | None]] = {}
+    for agent in fitted_panel:
+        ms = np.asarray(latencies.get(agent.name, []), dtype=float)
+        out[agent.name] = {
+            "fit_s": getattr(agent, "fit_seconds", None),
+            "predict_ms_mean": float(ms.mean()) if ms.size else None,
+            "predict_ms_median": float(np.median(ms)) if ms.size else None,
+            "n_predictions": int(ms.size),
+        }
+    return out
 
 
 def _refit_workers() -> int:
@@ -123,11 +218,15 @@ def rolling_origin_eval(
     test_df: pd.DataFrame,
     step: int,
     _trained_panel: list | None = None,
-    _q_hat: float | None = None,
+    _q_hat: LeadCalibration | float | None = None,
+    _exclusions: Exclusions | None = None,
+    _latencies: Latencies | None = None,
 ) -> dict[str, Any]:
     """Evaluate *method* with rolling forecast origins across the full test set.
 
-    For each origin ``o`` in ``range(0, len(test_df) - horizon, step)``:
+    Origins come from ``forecast_origins``: by default one per day at local
+    midnight (PANELCAST_EVAL_ORIGIN_HOUR), otherwise every ``step`` rows.
+    For each origin ``o``:
       1. Build a context window ending immediately before the origin.
       2. Generate a ``horizon``-step forecast.
       3. Collect the corresponding ground-truth values.
@@ -141,7 +240,8 @@ def rolling_origin_eval(
     _trained_panel:
         Pre-trained panel agents (avoids re-training per origin for CUAD).
     _q_hat:
-        Pre-computed conformal quantile (avoids re-calibrating per origin).
+        Calibration for "cuad", fitted once: a LeadCalibration (one factor
+        per lead, plus beta) or a single pooled factor with no beta.
     """
     s = get_settings()
     set_global_seeds(s.seed)
@@ -152,9 +252,10 @@ def rolling_origin_eval(
     all_hi: list[float] = []
     all_spread: list[float] = []
     has_interval = False
+    degraded: dict[str, int] = {}  # single-model rows: origins whose forecast was a fallback
 
     n_test = len(test_df)
-    origins = list(range(0, n_test - horizon + 1, step))
+    origins, _ = forecast_origins(test_df, horizon, step, s.origin_hour())
     if not origins:
         origins = [0]
 
@@ -204,11 +305,25 @@ def rolling_origin_eval(
             ],
             ignore_index=True,
         )
-        ctx = history.tail(168)
+        ctx = history.tail(CONTEXT_HOURS)
         y_true_slice = test_df["load_mw"].iloc[o: o + horizon].tolist()
 
         if len(y_true_slice) < horizon:
             continue  # skip incomplete final window
+
+        # The forecast hours' weather and calendar (never their load).
+        future = future_context(test_df.iloc[o: o + horizon])
+        if method in ("constant_width", "cuad"):
+            panel_outs = _panel_forecasts(
+                _trained_panel or [], predict_context(ctx), future, horizon, _exclusions, _latencies
+            )
+            if len(panel_outs) < MIN_PANEL:
+                # Skipping the origin would score CUAD on different hours from
+                # every other method; a panel this broken must fail loudly.
+                raise RuntimeError(
+                    f"only {len(panel_outs)} usable panel forecast(s) at test origin {o}; "
+                    f"exclusions so far: {_exclusions}"
+                )
 
         if method == "seasonal_naive":
             y_hat = seasonal_naive(ctx, horizon)
@@ -228,12 +343,16 @@ def rolling_origin_eval(
             all_point.extend(y_hat)
 
         elif method == "nbeats":
-            y_hat = nbeats_agent.predict(history, horizon).y_hat
+            out = nbeats_agent.predict(history, horizon)
+            if degraded_reason(out):
+                degraded[degraded_reason(out)] = degraded.get(degraded_reason(out), 0) + 1
             all_y_true.extend(y_true_slice)
-            all_point.extend(y_hat)
+            all_point.extend(out.y_hat)
 
         elif method in _SINGLE_AGENT_METHODS:
-            out = single_agent.predict(predict_context(ctx), horizon)
+            out = single_agent.predict(predict_context(ctx), horizon, future=future)
+            if degraded_reason(out):
+                degraded[degraded_reason(out)] = degraded.get(degraded_reason(out), 0) + 1
             all_y_true.extend(y_true_slice)
             all_point.extend(out.y_hat)
             if method == "quantile" and out.quantiles is not None:
@@ -245,8 +364,6 @@ def rolling_origin_eval(
                     has_interval = True
 
         elif method == "constant_width":
-            panel_outs = [agent.predict(predict_context(ctx), horizon) for agent in _trained_panel]
-
             point = combine(panel_outs, method=s.combine_method)
             iv = apply_constant_width(point, constant_width_q, alpha=s.alpha,)
 
@@ -259,11 +376,13 @@ def rolling_origin_eval(
         elif method == "cuad":
             if _trained_panel is None or _q_hat is None:
                 raise ValueError("CUAD rolling eval requires pre-trained panel and q_hat")
-            # Re-run pre-trained agents in predict-only mode
-            panel_outs = [agent.predict(predict_context(ctx), horizon) for agent in _trained_panel]
+            # panel_outs: the pre-trained agents, predict-only, usable forecasts only
             point = combine(panel_outs, method=s.combine_method)
             disp = spread(panel_outs, metric=s.spread_metric)
-            iv = apply_interval(point, disp, _q_hat, alpha=s.alpha)
+            if isinstance(_q_hat, LeadCalibration):
+                iv = apply_per_lead(point, disp, _q_hat, alpha=s.alpha)
+            else:
+                iv = apply_interval(point, disp, _q_hat, alpha=s.alpha)
             all_y_true.extend(y_true_slice)
             all_point.extend(point)
             all_lo.extend(iv.lo)
@@ -271,12 +390,22 @@ def rolling_origin_eval(
             all_spread.extend(disp)
             has_interval = True
 
+    n_scored = len(all_y_true) // max(1, horizon)
+    if degraded and sum(degraded.values()) >= n_scored > 0:
+        # Every forecast was a fallback (e.g. nbeats without neuralforecast):
+        # the row would report seasonal naive under this method's name.
+        raise RuntimeError(
+            f"{method}: every one of {n_scored} forecasts was a fallback {degraded}; "
+            "install its backend rather than report this row"
+        )
     result: dict[str, Any] = {
         "method": method,
         "y_true": all_y_true,
         "point": all_point,
         "n_origins": len(origins),
     }
+    if degraded:
+        result["degraded_origins"] = degraded  # some origins fell back (row still reported)
     if has_interval and all_lo:
         result["lo"] = all_lo
         result["hi"] = all_hi
@@ -393,26 +522,28 @@ def _panel_origin_outputs(
     horizon: int,
     step: int,
     *,
-    min_agents: int = 2,
+    min_agents: int = MIN_PANEL,
+    exclusions: Exclusions | None = None,
+    latencies: Latencies | None = None,
 ) -> list[tuple[list[AgentOutput], list[float]]]:
     """Run fitted agents predict-only at rolling origins across target_df.
 
-    Origin o forecasts from the 168 rows of history_df + target_df[:o] that end
-    just before it, and is paired with the truth target_df[o : o + horizon].
-    An agent that raises is dropped for that origin, and origins left with
-    fewer than min_agents forecasts are skipped (no disagreement to measure).
+    Origins come from ``forecast_origins`` (daily at local midnight by
+    default). Origin o forecasts from the CONTEXT_HOURS rows of history_df +
+    target_df[:o] that end just before it, given the forecast hours' exogenous
+    rows (weather, calendar), and is paired with the truth
+    target_df[o : o + horizon]. Unusable forecasts are left out
+    (``_panel_forecasts``), and origins left with fewer than min_agents
+    forecasts are skipped (no disagreement to measure) and counted under the
+    key "_origins_skipped".
     """
     runs: list[tuple[list[AgentOutput], list[float]]] = []
-    tail = history_df.tail(168)
-    for o in range(0, len(target_df) - horizon + 1, max(1, step)):
-        ctx = predict_context(pd.concat([tail, target_df.iloc[:o]], ignore_index=True).tail(168))
-        outs = []
-        for agent in fitted_panel:
-            try:
-                outs.append(agent.predict(ctx, horizon))
-            except Exception:
-                continue
+    origins, _ = forecast_origins(target_df, horizon, step, get_settings().origin_hour())
+    for o in origins:
+        ctx, future = _origin_inputs(history_df, target_df, o, horizon)
+        outs = _panel_forecasts(fitted_panel, ctx, future, horizon, exclusions, latencies)
         if len(outs) < min_agents:
+            _note_exclusion(exclusions, "_origins_skipped", f"fewer than {min_agents} usable")
             continue
         runs.append((outs, target_df["load_mw"].iloc[o: o + horizon].astype(float).tolist()))
     return runs
@@ -423,17 +554,22 @@ def _calibrate_panel(
     cal_df: pd.DataFrame,
     train_df: pd.DataFrame,
     horizon: int,
+    exclusions: Exclusions | None = None,
+    latencies: Latencies | None = None,
 ) -> tuple[list[float], list[float], list[float]]:
     """Run fitted agents over the calibration split (predict-only, no re-training).
 
     Returns (cal_point, cal_spread, cal_y_true) lists aligned by timestamp, one
-    `horizon`-long block per origin, origins every eval_roll_step hours.
+    `horizon`-long block per origin, at the same origins rule as the test
+    split (``forecast_origins``).
     """
     s = get_settings()
     cal_p: list[float] = []
     cal_s: list[float] = []
     cal_y: list[float] = []
-    for outs, y in _panel_origin_outputs(fitted_panel, train_df, cal_df, horizon, s.eval_roll_step):
+    for outs, y in _panel_origin_outputs(
+        fitted_panel, train_df, cal_df, horizon, s.eval_roll_step, exclusions=exclusions, latencies=latencies
+    ):
         cal_p.extend(combine(outs, method=s.combine_method))
         cal_s.extend(spread(outs, metric=s.spread_metric))
         cal_y.extend(y)
@@ -451,8 +587,13 @@ def cuad_interval(
 
     1. Train panel on train_df (once), unless an already fitted panel is passed.
     2. Predict across cal_df with rolling horizon-matched windows (no re-training).
-    3. Fit split-conformal q_hat from calibration residuals.
-    4. Run rolling-origin evaluation on test_df using frozen panel + q_hat.
+    3. Fix beta from the calibration spreads, then fit one split-conformal
+       factor per lead time on |y - point| / (spread + beta).
+    4. Run rolling-origin evaluation on test_df using frozen panel + factors.
+
+    On the same test forecasts it also returns the pooled single-factor
+    interval (pooled_lo / pooled_hi, reported as cuad_pooled) and the ACI
+    interval (aci_lo / aci_hi, reported as cuad_aci), both with the same beta.
     """
     s = get_settings()
 
@@ -461,10 +602,30 @@ def cuad_interval(
         fitted_panel = _train_panel_once(train_df, horizon)
 
     # Step 2+3: calibrate
-    cal_p, cal_s, cal_y = _calibrate_panel(fitted_panel, cal_df, train_df, horizon)
-    q_hat = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha)
+    cal_excluded: Exclusions = {}
+    latencies: Latencies = {}
+    cal_p, cal_s, cal_y = _calibrate_panel(
+        fitted_panel, cal_df, train_df, horizon, exclusions=cal_excluded, latencies=latencies
+    )
+    n_cal_origins = len(forecast_origins(cal_df, horizon, s.eval_roll_step, s.origin_hour())[0])
+    # Hours between test origins: ACI uses it to know when a lead's label is observed.
+    test_origins, spacing = forecast_origins(test_df, horizon, s.eval_roll_step, s.origin_hour())
+    never_usable = [
+        a.name for a in fitted_panel if sum(cal_excluded.get(a.name, {}).values()) >= n_cal_origins > 0
+    ]
+    if never_usable:
+        # e.g. foundation_ts without Chronos, lstm without torch: a member that
+        # never produces a real forecast means the panel is not what it claims.
+        raise RuntimeError(
+            f"panel member(s) {never_usable} produced no usable forecast at any of the "
+            f"{n_cal_origins} calibration origins: {cal_excluded}. Install the backend or "
+            "remove them from PANELCAST_AGENTS_PANEL."
+        )
+    beta = resolve_beta(s.spread_beta, cal_s)
+    lead_cal = fit_per_lead(cal_p, cal_s, cal_y, horizon, s.alpha, beta=beta)
 
     # Step 4: rolling test evaluation
+    test_excluded: Exclusions = {}
     result = rolling_origin_eval(
         "cuad",
         pd.concat([train_df, cal_df, test_df]),  # pass full for context building
@@ -474,16 +635,35 @@ def cuad_interval(
         test_df=test_df,
         step=s.eval_roll_step,
         _trained_panel=fitted_panel,
-        _q_hat=q_hat,
+        _q_hat=lead_cal,
+        _exclusions=test_excluded,
+        _latencies=latencies,
     )
-    result["q_hat"] = q_hat
+    # How often each member was left out, and why (paper Section 3.5).
+    result["exclusions"] = {"calibration": cal_excluded, "test": test_excluded}
+    # What each member costs: fit seconds, predict ms per origin (Table 5).
+    result["cost"] = _cost_summary(fitted_panel, latencies)
+    result["origins"] = {
+        "origin_hour_local": s.origin_hour(),
+        "spacing_h": spacing,
+        "n_calibration": n_cal_origins,
+        "n_test": len(test_origins),
+    }
+    result["q_hat"] = float(np.mean(lead_cal.q_hat))
+    result["q_hat_by_lead"] = list(lead_cal.q_hat)
+    result["beta"] = beta
     result["agents"] = [a.name for a in fitted_panel]
+    # Pooled: one factor for every lead (the ablation of per-lead calibration).
+    pooled_q = fit_split_conformal(cal_p, cal_s, cal_y, s.alpha, beta=beta)
+    pooled = apply_interval(result["point"], result["spread"], pooled_q, alpha=s.alpha, beta=beta)
+    result["pooled_q_hat"] = pooled_q
+    result["pooled_lo"], result["pooled_hi"] = pooled.lo, pooled.hi
     # ACI on the same forecasts: warmed up on calibration, then updated online
     # across the test origins as each hour is observed (reported as cuad_aci).
     result["aci_lo"], result["aci_hi"] = aci_by_lead(
         (cal_p, cal_s, cal_y),
         (result["point"], result["spread"], result["y_true"]),
-        horizon, s.eval_roll_step, s.alpha, s.aci_gamma,
+        horizon, spacing, s.alpha, s.aci_gamma, beta=beta,
     )
     return result
 
