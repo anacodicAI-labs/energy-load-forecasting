@@ -1,5 +1,12 @@
 # CUAD-STLF: Journal Publication Readiness Assessment (v2)
 
+> [!WARNING]
+> **Historical (June 2026), superseded.** The paper now targets MDPI *Energies*, and the
+> items this document lists as open have been done since: the independent baselines,
+> the leakage audit, the stub flag, the per-region directories, bootstrap CIs and cost
+> per member. For the current state, see "Status" in the root `README.md` and
+> `code/README.md`.
+
 > **Updated after Phase 1 critical fixes — 2026-06-25**
 >
 > **Journals under review:**

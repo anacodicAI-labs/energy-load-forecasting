@@ -41,6 +41,7 @@ def test_tune_agent_ridge_fast():
     result = tune_agent(
         "ridge",
         features,
+        spec=spec,
         metric="MAPE",
         n_folds=2,
         min_train_rows=500,

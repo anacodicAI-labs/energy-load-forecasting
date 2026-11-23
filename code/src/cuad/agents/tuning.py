@@ -7,7 +7,7 @@ from typing import Any
 import pandas as pd
 
 from cuad.config.settings import Settings, get_settings
-from cuad.data.schemas import TuningResult
+from cuad.data.schemas import SplitSpec, TuningResult
 from cuad.data.splits import load_splits
 from cuad.eval.time_series_cv import run_cv_evaluation
 
@@ -35,6 +35,7 @@ def tune_agent(
     agent_name: str,
     features: pd.DataFrame | None = None,
     *,
+    spec: SplitSpec | None = None,
     metric: str | None = None,
     n_folds: int | None = None,
     min_train_rows: int | None = None,
@@ -50,7 +51,8 @@ def tune_agent(
         if not s.features_path.is_file():
             raise FileNotFoundError("features.parquet missing; run build-data first")
         features = pd.read_parquet(s.features_path)
-    spec = load_splits(s.splits_path)
+    if spec is None:
+        spec = load_splits(s.splits_path)
     metric_name = (metric or s.cv_tune_metric).upper()
 
     candidates: list[dict[str, Any]] = []
@@ -130,7 +132,12 @@ def run_cv_tune(
     s.results_dir.mkdir(parents=True, exist_ok=True)
     tune_path = s.results_dir / "cv_tune.json"
     best_path = s.best_params_path
-    payload = {"dataset": s.data_region, "metric": (metric or s.cv_tune_metric).upper(), "agents": tuning_rows}
+    payload = {
+        "dataset": s.data_region,
+        "metric": (metric or s.cv_tune_metric).upper(),
+        "horizon": int(s.cv_horizon),
+        "agents": tuning_rows,
+    }
     tune_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     best_path.write_text(json.dumps(best_all, indent=2), encoding="utf-8")
     return {"tune_path": str(tune_path), "best_params_path": str(best_path), **payload}

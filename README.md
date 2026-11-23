@@ -31,22 +31,31 @@ python main.py build-data
 python main.py run --region ISO-NE --horizon 24
 ```
 
-## Roadmap / Planned Codebase Improvements
+## Reproducing the paper's results
 
-- **Independent Baselines:** Add Prophet, ETS, and neural baselines (e.g., N-BEATS) for genuine external comparisons instead of panel subsets.
+```bash
+cd code
+pip install -e ".[dev,dl,foundation]"
+python main.py build-data   # ISO-NE 2019-2024; train 2019-22, calibrate 2023, test 2024
+python main.py eval         # trains the 7-model panel once, writes results/forecasts/h24.parquet and the benchmark
+python main.py report       # paper CSVs incl. ablations, figures 1 and 6-10, results/paper/numbers.tex, tables 2-5
+```
 
-- **Leakage Audit:** Strengthen the leakage audit to verify lack of correlation (`corr(load_lag_1, load_mw.shift(1)) ≈ 1.0`), row match checks, and cross-check rolling computations.
+`report` re-checks every number with `scripts/check_numbers.py` and exits non-zero on a mismatch. See "Paper outputs" in [`code/README.md`](./code/README.md#paper-outputs).
 
-- **Foundation TS Stub Guard:** Ensure the `foundation_ts` agent raises an error or is marked with a `stub=True` flag when Chronos isn't installed during benchmarks, rather than contributing a silently hardcoded curve.
+## Status
 
-- **Multi-Region Output Isolation:** Use per-region subdirectories (`data/processed/{region}/`) to prevent overwriting `features.parquet` across runs.
+Done (2026-11):
+- Independent baselines (seasonal naive, ETS, Prophet, N-BEATS) alongside the panel's own members
+- Leakage audit that recomputes every lag, rolling and difference feature from the target
+- Failed, stub and fallback members are flagged and excluded from the point and the spread
+- Per-region data directories (`data/processed/{region}/`)
+- Calendar splits, daily forecast origins, observed forecast-hour weather, per-lead conformal calibration with a spread floor
+- Forecast store: the panel is trained once and every table is computed from one file
+- 95% block-bootstrap confidence intervals on every metric, paired across methods
+- Training and forecast cost per member (Table 5)
 
-- **`runner.py` Pipeline Mode:** Remove or update the `cuad_panelcast` branch that still uses `head()` for single-window evaluation.
-
-- **Test Suite:** Expand unit and integration tests (rolling eval, conformal calibration, recursive prediction).
-
-- **Evaluation Metrics:** Bootstrap Confidence Intervals (CIs) on metrics like MAPE and PICP.
-
-- **Performance Profiling:** Add a computation time table comparing wall-clock execution across agents and horizons.
-
-- **Sensitivity Analysis:** Analyze the effects of `alpha`, panel size, calibration set size, and evaluation roll step.
+Open:
+- Sensitivity to the miscoverage level `alpha` and to calibration-set size
+- Hyperparameter tuning vs. defaults for the paper (`cv-tune` now scores the full 24 h horizon)
+- Repeated seeds for the stochastic members (LSTM, Chronos)

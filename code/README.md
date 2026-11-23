@@ -4,7 +4,7 @@
 
 CUAD-STLF is a research system that runs a panel of heterogeneous forecast models, uses their **inter-agent disagreement as a spread signal**, and calibrates it with **conformal prediction** to produce honest, coverage-guaranteed prediction intervals for hourly electricity grid load.
 
-Supported grids: **ISO-NE**, **PJM**, **MISO**, **CAISO**, **NYISO**, **ERCOT**, **SPP** (via EIA Open Data). Falls back to synthetic demo data with zero credentials.
+Supported grids: **ISO-NE** (ISO-NE Web Services), and **PJM**, **MISO**, **CAISO**, **NYISO**, **ERCOT**, **SPP** (via EIA Open Data). Real data needs credentials; synthetic demo data is opt-in (`PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING=true`, EIA regions and weather only).
 
 ---
 
@@ -47,9 +47,9 @@ Each run writes a fully auditable bundle to `runs/<run_id>/` containing `r1_feat
 ## Requirements
 
 - **Python 3.10+**
-- Optional credentials (all fall back to synthetic demo data if missing):
-  - `ISO_NE_USERNAME` / `ISO_NE_PASSWORD` — ISO-NE Web Services API
-  - `EIA_API_KEY` — EIA Open Data (for PJM, MISO, CAISO, NYISO, ERCOT, SPP)
+- Credentials:
+  - `ISO_NE_USERNAME` / `ISO_NE_PASSWORD` — ISO-NE Web Services API. **Required** for ISO-NE; there is no synthetic fallback for ISO-NE load.
+  - `EIA_API_KEY` — EIA Open Data (for PJM, MISO, CAISO, NYISO, ERCOT, SPP). Without it, `build-data` stops unless `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING=true`.
   - `NOAA_TOKEN` — NOAA CDO weather (future use)
 - Optional extras:
   - `torch>=2.0` for the LSTM agent (`pip install -e ".[dl]"`)
@@ -95,7 +95,7 @@ python main.py serve
 #   POST http://localhost:8000/forecast  {"region":"ISO-NE","horizon":24}
 ```
 
-> **No credentials?** Set `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING=true` (the default) and the pipeline uses synthetically generated load & weather data automatically.
+> **No credentials?** For an EIA region, set `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING=true` (default `false`) and the pipeline uses synthetic load and weather. ISO-NE always needs real credentials. The notebooks in `notebooks/` run offline on synthetic data without either.
 
 ---
 
@@ -401,7 +401,7 @@ The figures (`cuad/eval/figures.py`, PDF + PNG in `results/figures/`) are drawn 
 | `python main.py run` | Full R1→R5 pipeline (default: ISO-NE, 24 h horizon) |
 | `python main.py run --region PJM --horizon 48` | Custom region & horizon |
 | `python main.py run --dry-run` | Validate wiring without forecasting |
-| `python main.py run --from-run <id> --stage r3` | Resume from a prior run at stage R3 |
+| `python main.py run --from-run <id> --stage r3` | Resume from a prior run at stage R3 (`r3`, `3`, `aggregate` or `r3_aggregate`) |
 | `python main.py forecast` | Train the panel once per horizon and write the forecast store `results/forecasts/h<H>.parquet` + `.meta.json` |
 | `python main.py eval` | `forecast`, then score the store → `results/cuad_metrics.json` (`rows`; `cuad_details` per horizon: β, per-lead q̂, exclusions, cost per member, origins; `hardware`) + `RESULTS.md` / `.tex` |
 | `python main.py eval --from-store` | Score existing stores only: no data, no training (e.g. on a laptop, from SCC output) |
@@ -410,7 +410,7 @@ The figures (`cuad/eval/figures.py`, PDF + PNG in `results/figures/`) are drawn 
 | `python main.py report --no-figures` | CSVs and numbers only (no matplotlib needed) |
 | `python scripts/check_numbers.py --results results` | Re-check the numbers and rewrite `results/paper/` from the CSVs alone |
 | `python main.py eval --multiregion` | Sweep across ISO-NE, PJM, MISO |
-| `python main.py cv-eval` | Walk-forward CV on train split (all agents) |
+| `python main.py cv-eval` | Walk-forward CV on train split (all agents), scoring every lead up to `PANELCAST_CV_HORIZON` |
 | `python main.py cv-eval --agent ridge --fast` | Single agent, fast mode |
 | `python main.py cv-tune` | Hyperparameter search via time-series CV |
 | `python main.py cv-tune --agent lightgbm --metric RMSE` | Target agent & metric |
@@ -423,7 +423,7 @@ After `pip install -e .`: replace `python main.py` with `cuad`.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and fill in credentials. All variables are optional — the pipeline falls back to synthetic data when credentials are absent.
+Copy `.env.example` to `.env` and fill in credentials. Everything except the credentials for your region has a default. Synthetic data is used only when `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING=true`, and never for ISO-NE load.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -432,7 +432,7 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `EIA_API_KEY` | — | EIA Open Data key (non-ISO-NE regions) |
 | `NOAA_TOKEN` | — | NOAA CDO token (future weather pulls) |
 | `PANELCAST_DATA_REGION` | `ISO-NE` | Target grid region |
-| `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING` | `true` | Demo mode fallback |
+| `PANELCAST_DATA_USE_SYNTHETIC_IF_MISSING` | `false` | Synthetic load/weather when an EIA key or weather fetch is missing (never for ISO-NE load) |
 | `PANELCAST_DATA_WEATHER_STATION` | `BOS` | ICAO / station code |
 | `PANELCAST_DATA_LAGS` | `24,48,168` | Comma-separated lag hours |
 | `PANELCAST_DATA_START` / `PANELCAST_DATA_END` | `2019-01-01` / `2024-12-31` | Study period build-data pulls |
@@ -455,6 +455,8 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `PANELCAST_EVAL_BOOTSTRAP_BLOCK_DAYS` | `7` | Bootstrap block length in days of forecast origins (1 = origins drawn independently) |
 | `PANELCAST_EVAL_BOOTSTRAP_N` | `1000` | Bootstrap draws for every confidence interval |
 | `PANELCAST_CV_N_FOLDS` | `5` | Walk-forward CV folds |
+| `PANELCAST_CV_HORIZON` | `24` | Hours ahead each CV origin forecasts; every lead is scored (`cv-eval --horizon`) |
+| `PANELCAST_CV_STEP` | `24` | Hours between CV forecast origins |
 | `PANELCAST_CV_TUNE_METRIC` | `MAPE` | Tuning objective: `MAPE` / `RMSE` / `MAE` |
 | `PANELCAST_ORCH_RUNS_DIR` | `runs` | Audit bundle directory |
 | `PANELCAST_IF_API_PORT` | `8000` | FastAPI port |
@@ -476,10 +478,14 @@ Content-Type: application/json
 → {
     "run_id": "...",
     "point": [...],                   # 24 hourly MW forecasts
-    "interval": {"lo": [...], "hi": [...], "alpha": 0.1, "q_hat": ...},
-    "disagreement": [...],
-    "audit_path": "runs/..."
+    "interval": {"lo": [...], "hi": [...], "alpha": 0.1,
+                 "q_hat": ...,              # mean of q_hat_by_lead under per-lead calibration
+                 "q_hat_by_lead": [...], "beta": ...},
+    "attribution": {"per_agent_deviation": {"ridge": [...], ...},
+                    "dominant_agent_per_hour": [...]}
   }
+
+The full audit bundle (panel outputs, spread, telemetry) is at GET /runs/{run_id}.
 ```
 
 ---
