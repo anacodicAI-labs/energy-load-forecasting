@@ -34,7 +34,7 @@ dl = [
 ]
 foundation = ["chronos-forecasting>=1.4.0"]
 mcp = ["mcp>=1.0.0"]
-dev = ["pytest>=8.0", "httpx>=0.27", "torch>=2.0"]
+dev = ["pytest>=8.0", "httpx>=0.27", "torch>=2.0", "matplotlib>=3.7"]
 notebooks = ["jupyterlab>=4.0", "ipykernel>=6.0", "matplotlib>=3.7", "seaborn>=0.13"]
 
 [project.scripts]

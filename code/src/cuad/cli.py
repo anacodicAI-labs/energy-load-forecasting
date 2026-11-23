@@ -27,6 +27,12 @@ def main(argv: list[str] | None = None) -> int:
     p_fc = sub.add_parser("forecast", help="Train the panel once and write the forecast store(s) to results/forecasts/")
     p_fc.add_argument("--horizon", type=int, default=None, help="One horizon (default: PANELCAST_EVAL_HORIZONS)")
 
+    p_rep = sub.add_parser(
+        "report", help="Paper tables (CSV), figures and LaTeX numbers from a forecast store; no training"
+    )
+    p_rep.add_argument("--horizon", type=int, default=24, help="Which store to report (default 24, the paper's)")
+    p_rep.add_argument("--no-figures", dest="figures", action="store_false", help="CSVs and numbers only")
+
     p_eval = sub.add_parser("eval", help="Run evaluation metrics + benchmark table")
     p_eval.add_argument("--benchmark", action="store_true")
     p_eval.add_argument("--ablation", action="store_true", help="Run agent and conformal ablation studies")
@@ -174,6 +180,33 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Wrote {data_path} ({len(store)} rows) and {meta_path.name}")
             print(f"  baselines ok: {meta['baselines']}  failed: {meta['baseline_errors'] or 'none'}")
         return 0
+
+    if args.cmd == "report":
+        import subprocess
+        from pathlib import Path
+
+        from cuad.config.settings import get_settings
+        from cuad.eval.forecast_store import load_forecasts
+        from cuad.eval.report import write_report
+        from cuad.eval.runner import forecasts_dir
+
+        s = get_settings()
+        store, meta = load_forecasts(forecasts_dir(s), args.horizon)
+        print(f"Forecast store h={args.horizon}: created {meta.get('created_at')}, commit {meta.get('git_commit')}")
+        written = write_report(store, meta, s)
+        for path in written.values():
+            print(f"  {path}")
+        if args.figures:
+            from cuad.eval.figures import make_figures
+
+            figs = make_figures(s.results_dir)
+            print(f"  {len(figs)} figure files -> {s.results_dir / 'figures'}")
+        sys.stdout.flush()  # before the check script writes to the same terminal
+        check = Path(__file__).resolve().parents[2] / "scripts" / "check_numbers.py"
+        if not check.is_file():
+            print(f"(no {check}; LaTeX numbers not written)")
+            return 0
+        return subprocess.run([sys.executable, str(check), "--results", str(s.results_dir)]).returncode
 
     if args.cmd == "cv-eval":
         from cuad.config.settings import get_settings

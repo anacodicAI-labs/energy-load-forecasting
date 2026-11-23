@@ -10,7 +10,19 @@ from cuad.agents.base import FEATURE_COLS
 from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
 from cuad.config.settings import get_settings
 from cuad.eval.forecast_store import generate_forecasts, hardware_summary, load_forecasts
-from cuad.eval.metrics import bootstrap_ci, energy_score, mape, picp, pinaw, pinball, point_metrics, sharpness, winkler
+from cuad.eval.metrics import (
+    SUMMARY_METRICS,
+    block_bootstrap_origins,
+    energy_score,
+    hourly_scores,
+    metric_cis,
+    picp,
+    pinaw,
+    pinball,
+    point_metrics,
+    sharpness,
+    winkler,
+)
 from cuad.eval.results import write_results
 from cuad.eval.store_eval import evaluate_store
 
@@ -63,8 +75,18 @@ def score_row(
     dataset: str = "iso_ne",
     alpha: float = 0.1,
     seed: int = 42,
+    boot_idx=None,
+    bootstrap_block: int = 1,
+    n_bootstrap: int = 1_000,
 ) -> dict:
-    """One benchmark row from {"y_true", "point"[, "lo", "hi"]}: point and interval metrics."""
+    """One benchmark row from {"y_true", "point"[, "lo", "hi"]}: point and interval metrics.
+
+    Every summary metric gets a 95 % bootstrap CI (``<metric>_CI_lower`` /
+    ``_CI_upper``) from resampled forecast origins. Pass the same ``boot_idx``
+    (``metrics.block_bootstrap_origins``) to every row of a table so all
+    methods are resampled on the same days; otherwise it is drawn from
+    ``bootstrap_block`` / ``n_bootstrap`` / ``seed``.
+    """
     y_true = raw["y_true"]
     y_hat = raw["point"]
     row: dict = {
@@ -81,9 +103,18 @@ def score_row(
         value = row.get(key)
         if isinstance(value, float) and not math.isfinite(value):
             row[key] = None
-    row["MAPE_CI_lower"], row["MAPE_CI_upper"] = bootstrap_ci(mape, [y_true, y_hat], horizon=horizon, seed=seed)
+    has_interval = "lo" in raw and "hi" in raw
+    if boot_idx is None:
+        boot_idx = block_bootstrap_origins(
+            len(y_true) // horizon, block=bootstrap_block, n_bootstrap=n_bootstrap, seed=seed
+        )
+    cis = metric_cis(
+        hourly_scores(y_true, y_hat, raw.get("lo"), raw.get("hi"), alpha=alpha), horizon=horizon, idx=boot_idx
+    )
+    for metric in SUMMARY_METRICS:
+        row[f"{metric}_CI_lower"], row[f"{metric}_CI_upper"] = cis.get(metric, (None, None))
 
-    if "lo" in raw and "hi" in raw:
+    if has_interval:
         lo, hi = raw["lo"], raw["hi"]
         row["PICP"] = picp(y_true, lo, hi)
         row["PINAW"] = pinaw(y_true, lo, hi)
@@ -93,9 +124,8 @@ def score_row(
         # quantiles, averaged (MW); the multi-quantile literature's score.
         row["Pinball"] = (pinball(y_true, lo, tau=alpha / 2) + pinball(y_true, hi, tau=1 - alpha / 2)) / 2
         row["Energy_Score"] = energy_score(y_true, lo, hi)
-        row["PICP_CI_lower"], row["PICP_CI_upper"] = bootstrap_ci(picp, [y_true, lo, hi], horizon=horizon, seed=seed)
     else:
-        for key in ("PICP", "PINAW", "Width_MW", "Winkler", "Pinball", "Energy_Score", "PICP_CI_lower", "PICP_CI_upper"):
+        for key in ("PICP", "PINAW", "Width_MW", "Winkler", "Pinball", "Energy_Score"):
             row[key] = None
     return row
 
@@ -121,9 +151,11 @@ def evaluate(
     features = pd.read_parquet(s.features_path)
     if raw is None:
         raw = run_baseline(method, features, horizon)
+    spacing = 24 if s.origin_hour() is not None else s.eval_roll_step
     return score_row(
         method, horizon, raw,
         n_predictors=_n_predictors(method, features), dataset=dataset, alpha=s.alpha, seed=s.seed,
+        bootstrap_block=s.bootstrap_block_origins(spacing), n_bootstrap=s.eval_bootstrap_n,
     )
 
 

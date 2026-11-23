@@ -20,7 +20,7 @@ from scipy.stats import norm
 
 from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
 from cuad.config.settings import Settings
-from cuad.eval.metrics import dm_test, mape, picp, pinaw, r2, sharpness, winkler
+from cuad.eval.metrics import block_bootstrap_origins, dm_test, hourly_scores, mape, metric_cis, picp, pinaw, r2, sharpness, winkler
 from cuad.uncertainty.aggregate import MIN_PANEL
 from cuad.uncertainty.conformal import (
     aci_by_lead,
@@ -47,6 +47,28 @@ CQR_MEMBER = "quantile"
 
 def members(meta: dict) -> list[str]:
     return list(meta["panel"])
+
+
+def boot_indices(meta: dict, s: Settings, n_rows: int) -> np.ndarray:
+    """The origin resample every CI of one store uses (same days for every method).
+
+    Moving blocks of ``PANELCAST_EVAL_BOOTSTRAP_BLOCK_DAYS`` worth of origins,
+    ``PANELCAST_EVAL_BOOTSTRAP_N`` draws, seeded by ``PANELCAST_SEED``.
+    """
+    h = int(meta["horizon"])
+    block = s.bootstrap_block_origins(int(meta["origins"]["spacing_h"]))
+    return block_bootstrap_origins(n_rows // h, block=block, n_bootstrap=s.eval_bootstrap_n, seed=s.seed)
+
+
+def bootstrap_info(meta: dict, s: Settings) -> dict[str, Any]:
+    return {
+        "scheme": "moving-block bootstrap over forecast origins, percentile intervals",
+        "block_origins": s.bootstrap_block_origins(int(meta["origins"]["spacing_h"])),
+        "block_days": s.eval_bootstrap_block_days,
+        "n_bootstrap": s.eval_bootstrap_n,
+        "confidence": 0.95,
+        "seed": s.seed,
+    }
 
 
 def _split(store: pd.DataFrame, split: str) -> pd.DataFrame:
@@ -315,14 +337,29 @@ def cost(store: pd.DataFrame, meta: dict) -> dict[str, dict[str, float | int | N
     return out
 
 
-def evaluate_store(store: pd.DataFrame, meta: dict, s: Settings, *, dataset: str = "iso_ne") -> tuple[list[dict], dict]:
-    """Benchmark rows (with DM tests against CUAD) and CUAD details for one horizon."""
+def evaluate_store(
+    store: pd.DataFrame,
+    meta: dict,
+    s: Settings,
+    *,
+    dataset: str = "iso_ne",
+    raws_notes: tuple[dict, dict] | None = None,
+) -> tuple[list[dict], dict]:
+    """Benchmark rows (with DM tests against CUAD) and CUAD details for one horizon.
+
+    ``raws_notes`` is ``method_raws``' output when the caller already has it.
+    Every row's CIs come from the same origin resample (``boot_indices``).
+    """
     from cuad.eval.runner import score_row
 
     h = int(meta["horizon"])
-    raws, notes = method_raws(store, meta, s)
+    raws, notes = raws_notes or method_raws(store, meta, s)
+    idx = boot_indices(meta, s, len(raws["cuad"]["y_true"]))
     rows = [
-        score_row(name, h, raw, n_predictors=_n_predictors(name, meta), dataset=dataset, alpha=s.alpha, seed=s.seed)
+        score_row(
+            name, h, raw, n_predictors=_n_predictors(name, meta), dataset=dataset,
+            alpha=s.alpha, seed=s.seed, boot_idx=idx,
+        )
         for name, raw in raws.items()
     ]
     cuad_point, y = raws["cuad"]["point"], raws["cuad"]["y_true"]
@@ -350,6 +387,7 @@ def evaluate_store(store: pd.DataFrame, meta: dict, s: Settings, *, dataset: str
         "origins": meta["origins"],
         "baseline_errors": meta.get("baseline_errors", {}),
         "rows_skipped": notes["skipped"],
+        "bootstrap": bootstrap_info(meta, s),
     }
     return rows, details
 
@@ -361,14 +399,19 @@ def _interval_metrics(y, lo, hi, alpha) -> dict[str, float]:
     return {"PICP": picp(y, lo, hi), "PINAW": pinaw(y, lo, hi), "Winkler": winkler(y, lo, hi, alpha=alpha)}
 
 
+def agent_variants(names: list[str]) -> dict[str, tuple[str | None, list[str]]]:
+    """{label: (removed member or None, members used)}: the full panel, then leave-one-out."""
+    variants: dict[str, tuple[str | None, list[str]]] = {"Full Panel": (None, list(names))}
+    if len(names) > MIN_PANEL:
+        variants.update({f"w/o {n}": (n, [m for m in names if m != n]) for n in names})
+    return variants
+
+
 def agent_ablation(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any]:
     """Leave one member out: re-fit beta and the per-lead factors on the rest, re-score."""
     names = members(meta)
-    variants = {"Full Panel": names}
-    if len(names) > 2:
-        variants.update({f"w/o {n}": [m for m in names if m != n] for n in names})
     results = []
-    for label, use in variants.items():
+    for label, (_, use) in agent_variants(names).items():
         cu = cuad_intervals(store, meta, s, use=use)
         results.append({
             "Variant": label,
@@ -415,8 +458,11 @@ DESIGN_VARIANTS: tuple[tuple[str, dict[str, str]], ...] = (
 )
 
 
-def _design_row(label: str, y, lo, hi, alpha: float, beta: float, q: list[float]) -> dict[str, Any]:
-    return {
+def _design_row(
+    label: str, y, lo, hi, alpha: float, beta: float, q: list[float], *, horizon: int, idx: np.ndarray
+) -> dict[str, Any]:
+    cis = metric_cis(hourly_scores(y, None, lo, hi, alpha=alpha), horizon=horizon, idx=idx)
+    row: dict[str, Any] = {
         "Variant": label,
         **_interval_metrics(y, lo, hi, alpha),
         "Width_MW": sharpness(lo, hi),
@@ -424,21 +470,46 @@ def _design_row(label: str, y, lo, hi, alpha: float, beta: float, q: list[float]
         "q_hat_min": float(min(q)),
         "q_hat_max": float(max(q)),
     }
+    for metric in ("PICP", "Width_MW", "Winkler"):
+        row[f"{metric}_CI_lower"], row[f"{metric}_CI_upper"] = cis[metric]
+    return row
 
 
 def design_ablation(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any]:
     """Spread measure, floor and pooling, one change at a time, on the same forecasts."""
+    h = int(meta["horizon"])
     results = []
     default = None
+    idx = None
     for label, update in DESIGN_VARIANTS:
         cu = cuad_intervals(store, meta, s.model_copy(update=update))
         default = default or cu
-        results.append(_design_row(label, cu["y_true"], cu["lo"], cu["hi"], s.alpha, cu["beta"], cu["q_hat_by_lead"]))
+        idx = boot_indices(meta, s, len(cu["y_true"])) if idx is None else idx
+        results.append(_design_row(
+            label, cu["y_true"], cu["lo"], cu["hi"], s.alpha, cu["beta"], cu["q_hat_by_lead"], horizon=h, idx=idx,
+        ))
     results.append(_design_row(
         "Pooled factor over lead times", default["y_true"], default["pooled_lo"], default["pooled_hi"],
-        s.alpha, default["beta"], [default["pooled_q_hat"]],
+        s.alpha, default["beta"], [default["pooled_q_hat"]], horizon=h, idx=idx,
     ))
     return {
         "results": results,
         "default": {"spread_metric": s.spread_metric, "spread_beta": s.spread_beta, "calibration": "per lead"},
+        "bootstrap": bootstrap_info(meta, s),
     }
+
+
+def calibration_mape(store: pd.DataFrame, meta: dict) -> dict[str, float]:
+    """Each member's MAPE over its usable calibration-year forecasts.
+
+    Picks the "best single panel member" of Table 2 without looking at the test year.
+    """
+    cal = _split(store, "calibration")
+    y = cal["y_true"].to_numpy(dtype=float)
+    out = {}
+    for m in members(meta):
+        pred = cal[f"pred__{m}"].to_numpy(dtype=float)
+        ok = (cal[f"status__{m}"] == "").to_numpy() & np.isfinite(pred)
+        if ok.any():
+            out[m] = mape(y[ok], pred[ok])
+    return out

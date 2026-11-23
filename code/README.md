@@ -326,6 +326,7 @@ The mode applies to the live pipeline (`main.py run`, the API and MCP). The benc
 ### Statistical Tests
 
 - **Diebold-Mariano (HLN)** — CUAD vs each baseline, MAE loss, at the row's horizon. `DM stat` > 0 means CUAD's errors are larger; < 0 means CUAD is more accurate
+- **95 % confidence intervals on every metric** (`<metric>_CI_lower` / `_CI_upper`) — a moving-block bootstrap over forecast origins: runs of 7 consecutive daily origins (`PANELCAST_EVAL_BOOTSTRAP_BLOCK_DAYS`), 1000 draws, percentile intervals. Every origin keeps its 24 hours together, a block keeps a week (and a multi-day heatwave) together, and every method of a table is resampled on the same days, so a difference between two methods has a paired interval
 - **Stratified coverage** — PICP broken down by hour, day-of-week, season, and event flag
 
 ### Forecast store
@@ -364,6 +365,30 @@ Interval rows also report `Width_MW` (mean hi − lo) and `Pinball` (the endpoin
 
 A baseline that fails (missing package, or every forecast a fallback) is left out, and its reason is kept in `baseline_errors`. A panel member unusable at every calibration origin stops `forecast` before the test split.
 
+### Paper outputs
+
+`python main.py report` reads the 24 h store (no data, no training) and writes every table and figure source of the paper into `results/` (`cuad/eval/report.py`). All are on the test year:
+
+| File | Paper | Contents |
+|---|---|---|
+| `benchmark_main.csv` | Tables 2–3 | every method: point and interval metrics with 95 % CIs, DM test; `calibration_MAPE` on member rows |
+| `coverage_by_horizon.csv` | Fig 6 | coverage, width, Winkler and fitted factor at each lead, per interval method |
+| `spread_vs_error.csv` | Fig 7 | MAE of the panel mean per decile of panel spread (CIs), and coverage per decile |
+| `spread_error_correlation.csv` | RQ1 | Spearman ρ(spread, \|error\|): all hours, within lead, and partial given 24 h volatility; ρ(volatility, \|error\|) for reference |
+| `coverage_by_regime.csv` | Fig 8 | coverage, width, Winkler per regime (normal, holiday, heatwave, cold snap, all stress hours) |
+| `coverage_rolling.csv` | Fig 9 | trailing 30-day coverage on each test day, with the day's regime |
+| `panel_test_week.csv` | Fig 1 | the 7 test days with the most heatwave hours: actual load, every member, both bands |
+| `ablation_design.csv` | Table 4 | spread measure, floor β, pooled factor (with CIs) |
+| `ablation_agents.csv` | Fig 10 | leave one member out: change in Winkler, coverage, width, MAPE (paired CIs), with its latency |
+| `ablation_conformal.csv` | — | calibration modes on the same forecasts |
+| `cost_latency.csv` | Table 5 | per member: training seconds, ms per forecast origin, device and hardware |
+| `headline.json` | abstract | the quoted numbers, including CUAD's Winkler and width reduction against each baseline (paired CIs) and stress-regime coverage |
+| `report_meta.json` | — | store provenance (commit, hardware, date), bootstrap scheme, how the test week was chosen |
+
+Two choices are fixed in code before any result is seen: Table 2's "best single member" is the one with the lowest **calibration-year** MAPE, and the headline compares CUAD with the **per-lead** constant-width interval (`constant_width_lead`), so the comparison isolates scaling by disagreement from per-lead calibration.
+
+The figures (`cuad/eval/figures.py`, PDF + PNG in `results/figures/`) are drawn from those CSVs only, so they can be redrawn from the released files. `report` then runs `scripts/check_numbers.py`, which needs nothing but pandas: it recomputes each headline number from the CSVs, cross-checks the files (coverage by lead and by regime must average back to the overall coverage), exits 1 on any mismatch, and writes `results/paper/`: `numbers.tex` (`\newcommand` macros for every number in the text), `table2.tex`–`table5.tex` (table body rows, cells `value [lower, upper]`) and `provenance.csv` (each macro's file and row, for the paper's Table A1).
+
 ---
 
 ## CLI Reference
@@ -381,6 +406,9 @@ A baseline that fails (missing package, or every forecast a fallback) is left ou
 | `python main.py eval` | `forecast`, then score the store → `results/cuad_metrics.json` (`rows`; `cuad_details` per horizon: β, per-lead q̂, exclusions, cost per member, origins; `hardware`) + `RESULTS.md` / `.tex` |
 | `python main.py eval --from-store` | Score existing stores only: no data, no training (e.g. on a laptop, from SCC output) |
 | `python main.py eval --ablation [--from-store]` | Agent (leave-one-out) & conformal-mode ablations, re-scored from the 24 h store |
+| `python main.py report` | Paper tables (CSV), figures and LaTeX numbers from the 24 h store; runs `scripts/check_numbers.py` |
+| `python main.py report --no-figures` | CSVs and numbers only (no matplotlib needed) |
+| `python scripts/check_numbers.py --results results` | Re-check the numbers and rewrite `results/paper/` from the CSVs alone |
 | `python main.py eval --multiregion` | Sweep across ISO-NE, PJM, MISO |
 | `python main.py cv-eval` | Walk-forward CV on train split (all agents) |
 | `python main.py cv-eval --agent ridge --fast` | Single agent, fast mode |
@@ -424,6 +452,8 @@ Copy `.env.example` to `.env` and fill in credentials. All variables are optiona
 | `PANELCAST_EVAL_HORIZONS` | `24` | Horizons `eval` benchmarks, comma-separated |
 | `PANELCAST_EVAL_ORIGIN_HOUR` | `0` | Local hour of the daily forecast origin, or `none` for fixed-stride origins |
 | `PANELCAST_EVAL_ROLL_STEP` | `24` | Stride between origins when `PANELCAST_EVAL_ORIGIN_HOUR=none` |
+| `PANELCAST_EVAL_BOOTSTRAP_BLOCK_DAYS` | `7` | Bootstrap block length in days of forecast origins (1 = origins drawn independently) |
+| `PANELCAST_EVAL_BOOTSTRAP_N` | `1000` | Bootstrap draws for every confidence interval |
 | `PANELCAST_CV_N_FOLDS` | `5` | Walk-forward CV folds |
 | `PANELCAST_CV_TUNE_METRIC` | `MAPE` | Tuning objective: `MAPE` / `RMSE` / `MAE` |
 | `PANELCAST_ORCH_RUNS_DIR` | `runs` | Audit bundle directory |
