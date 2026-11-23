@@ -33,15 +33,18 @@ def agent_cost(agent_output: dict) -> float:
 # ---------------------------------------------------------------------------
 
 def _fallback_reason(meta: dict) -> str:
-    """Why an output is a fallback ("error" or "stub"), or "" if it is real.
+    """Why an output is not a real forecast ("error", "stub", "fallback"), or "".
 
-    A fallback still has a latency, but that is not the model's real cost, so we
+    Same rule the panel uses to exclude a member (aggregate.degraded_reason). A
+    fallback still has a latency, but that is not the model's real cost, so we
     flag it instead of counting it.
     """
-    if "error" in meta:
+    if meta.get("error"):
         return "error"
     if meta.get("stub"):
         return "stub"
+    if meta.get("fallback"):
+        return "fallback"
     return ""
 
 

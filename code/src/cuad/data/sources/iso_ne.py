@@ -7,6 +7,9 @@ import pandas as pd
 import requests
 
 from cuad.data.cache import load_cached_csv, save_cached_csv
+from cuad.data.sources.calendar import LOCAL_TZ
+
+_BASE = "https://webservices.iso-ne.com/api/v1.1"
 
 
 def _normalize_load_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -24,33 +27,57 @@ def _normalize_load_df(df: pd.DataFrame) -> pd.DataFrame:
     return out[["timestamp", "load_mw"]].sort_values("timestamp")
 
 
-def fetch_iso_ne_load(
-    start: date,
-    end: date,
-    region: str = "ISO-NE",
-    *,
-    raw_dir: Path,
-    username: str = "",
-    password: str = "",
-) -> pd.DataFrame:
-    """Fetch hourly ISO-NE system load from the ISO-NE web services API.
+def _year_chunks(start: date, end: date) -> list[tuple[date, date]]:
+    """[start, end] cut at calendar-year boundaries."""
+    chunks = []
+    cur = start
+    while cur <= end:
+        stop = min(date(cur.year, 12, 31), end)
+        chunks.append((cur, stop))
+        cur = stop + timedelta(days=1)
+    return chunks
 
-    Real data only: this reads from cache or the live API. If credentials are
-    missing or the API returns no rows, it raises instead of silently
-    fabricating data.
+
+def _cache_file(cache_dir: Path, start: date, end: date) -> Path:
+    return cache_dir / f"load_{start}_{end}.csv"
+
+
+def _cached_range(cache_dir: Path, start: date, end: date) -> pd.DataFrame | None:
+    """Load for local days [start, end] from cache, or None.
+
+    Uses the exact cache file if there is one, otherwise slices any cached
+    ``load_<a>_<b>.csv`` whose range covers [start, end]. Each API call is one
+    local (US/Eastern) day, so slicing by local date returns exactly the rows
+    those calls returned.
     """
-    cache = raw_dir / "iso_ne" / f"load_{start}_{end}.csv"
-    cached = load_cached_csv(cache)
-    if cached is not None and not cached.empty:
-        cached = _normalize_load_df(cached.assign(region=region) if "region" not in cached.columns else cached)
-        return cached.assign(region=region)
+    exact = load_cached_csv(_cache_file(cache_dir, start, end))
+    if exact is not None and not exact.empty:
+        return _normalize_load_df(exact)
+    if not cache_dir.is_dir():
+        return None
+    for path in sorted(cache_dir.glob("load_*_*.csv")):
+        try:
+            _, a, b = path.stem.split("_")
+            covers = date.fromisoformat(a) <= start and date.fromisoformat(b) >= end
+        except ValueError:
+            continue
+        if not covers:
+            continue
+        cached = load_cached_csv(path)
+        if cached is None or cached.empty:
+            continue
+        df = _normalize_load_df(cached)
+        local_day = df["timestamp"].dt.tz_convert(LOCAL_TZ).dt.date
+        return df.loc[(local_day >= start) & (local_day <= end)]
+    return None
 
+
+def _session(username: str, password: str) -> requests.Session:
     if not (username and password):
         raise RuntimeError(
             "ISO-NE credentials missing: set ISO_NE_USERNAME and ISO_NE_PASSWORD "
             "to pull real load data (synthetic fallback has been removed)."
         )
-
     from requests.adapters import HTTPAdapter
     from urllib3.util.retry import Retry
 
@@ -58,16 +85,18 @@ def fetch_iso_ne_load(
     retries = Retry(total=5, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
     session.mount("https://", HTTPAdapter(max_retries=retries))
     session.auth = (username, password)
-    base = "https://webservices.iso-ne.com/api/v1.1"
+    return session
+
+
+def _fetch_days(session: requests.Session, start: date, end: date) -> tuple[pd.DataFrame, list[str]]:
+    """One API call per local day. Returns (normalized load, failed 'YYYYMMDD:status')."""
     rows: list[dict] = []
     failures: list[str] = []
     day = start
     while day <= end:
         day_str = day.strftime("%Y%m%d")
         print(f"\rDownloading ISO-NE load data... {day_str} / {end.strftime('%Y%m%d')}", end="", flush=True)
-        
-        url = f"{base}/hourlysysload/day/{day_str}"
-        resp = session.get(url, headers={"Accept": "application/json"}, timeout=30)
+        resp = session.get(f"{_BASE}/hourlysysload/day/{day_str}", headers={"Accept": "application/json"}, timeout=30)
         if resp.status_code == 200:
             data = resp.json()
             for key in data:
@@ -79,19 +108,70 @@ def fetch_iso_ne_load(
         else:
             failures.append(f"{day_str}:{resp.status_code}")
         day += timedelta(days=1)
+    print()  # end the \r progress line
+    df = _normalize_load_df(pd.DataFrame(rows)) if rows else pd.DataFrame(columns=["timestamp", "load_mw"])
+    return df, failures
 
-    if not rows:
-        print()  # Reset terminal cursor
+
+def fetch_iso_ne_load(
+    start: date,
+    end: date,
+    region: str = "ISO-NE",
+    *,
+    raw_dir: Path,
+    username: str = "",
+    password: str = "",
+) -> pd.DataFrame:
+    """Fetch hourly ISO-NE system load for local days [start, end].
+
+    Real data only: this reads from cache or the live API. If credentials are
+    missing or the API returns no rows, it raises instead of silently
+    fabricating data.
+
+    Downloads one calendar year at a time and caches each year as
+    ``iso_ne/load_<first>_<last>.csv``, so an interrupted multi-year pull
+    resumes where it stopped and a wider date range reuses years already on
+    disk, including any older cache file that covers a whole year. A year in
+    which any day failed is returned (the build imputes the gap) but not
+    cached, so the next run retries it.
+    """
+    cache_dir = raw_dir / "iso_ne"
+    full = _cached_range(cache_dir, start, end)
+    if full is not None and not full.empty:
+        return full.assign(region=region)
+
+    frames: list[pd.DataFrame] = []
+    all_failures: list[str] = []
+    session: requests.Session | None = None
+    for c_start, c_end in _year_chunks(start, end):
+        chunk = _cached_range(cache_dir, c_start, c_end)
+        if chunk is not None and not chunk.empty:
+            print(f"[iso-ne] {c_start} .. {c_end}: {len(chunk)} h from cache")
+            frames.append(chunk)
+            continue
+        if session is None:
+            session = _session(username, password)
+        chunk, failures = _fetch_days(session, c_start, c_end)
+        if failures:
+            all_failures.extend(failures)
+            print(
+                f"[iso-ne] WARNING {c_start} .. {c_end}: {len(failures)} day(s) failed "
+                f"({', '.join(failures[:5])}{' ...' if len(failures) > 5 else ''}). "
+                "This year is not cached and will be refetched next run; missing hours are imputed."
+            )
+        elif not chunk.empty:
+            save_cached_csv(chunk, _cache_file(cache_dir, c_start, c_end))
+        frames.append(chunk)
+
+    frames = [f for f in frames if not f.empty]
+    if not frames:
         raise RuntimeError(
             f"ISO-NE API returned no load data for {start}..{end}. "
             f"Check credentials, date range, and the endpoint. "
-            f"Failed days (day:status): {failures or 'none'}."
+            f"Failed days (day:status): {all_failures or 'none'}."
         )
-
-    print()  # Reset terminal cursor on success
-
-    df = pd.DataFrame(rows)
-    df = _normalize_load_df(df)
-    df["region"] = region
-    save_cached_csv(df, cache)
-    return df
+    df = pd.concat(frames, ignore_index=True).drop_duplicates("timestamp").sort_values("timestamp")
+    df = df.reset_index(drop=True)
+    if not all_failures:
+        save_cached_csv(df, _cache_file(cache_dir, start, end))
+    return df.assign(region=region)

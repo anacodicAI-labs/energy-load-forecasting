@@ -75,12 +75,13 @@ class ProphetAgent(BaseAgent):
         self,
         X: pd.DataFrame,
         horizon: int,
+        future: pd.DataFrame | None = None,
     ) -> AgentOutput:
         t0 = time.perf_counter()
 
         if self.model is not None and self.last_timestamp is not None:
             try:
-                future = pd.DataFrame({
+                future_ds = pd.DataFrame({
                     "ds": pd.date_range(
                         start=self.last_timestamp + pd.Timedelta(hours=1),
                         periods=horizon,
@@ -88,7 +89,7 @@ class ProphetAgent(BaseAgent):
                     )
                 })
 
-                forecast_df = self.model.predict(future)
+                forecast_df = self.model.predict(future_ds)
 
                 y_hat = (
                     forecast_df["yhat"]
@@ -125,4 +126,5 @@ class ProphetAgent(BaseAgent):
             y_hat=y_hat,
             latency_ms=self._latency_ms(t0),
             cost_usd=None,
+            meta={"fallback": "last 24 h repeated (Prophet not fitted)"},
         )

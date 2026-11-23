@@ -13,6 +13,7 @@ class ForecastState(TypedDict, total=False):
     agent_outputs: list[dict[str, Any]]
     point: list[float]
     disagreement: list[float]
+    excluded_agents: dict[str, str]  # agent -> "error" / "stub" / "fallback", left out by R3
     interval: dict[str, Any]
     attribution: dict[str, Any]
     operator_hint: str | None

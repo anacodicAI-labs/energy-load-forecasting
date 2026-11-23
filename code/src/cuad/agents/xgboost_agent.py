@@ -47,16 +47,19 @@ class XGBoostAgent(BaseAgent):
         cols = [c for c in self.cols if c in row_df.columns]
         return float(self.model.predict(row_df[cols])[0])
 
-    def predict(self, X: pd.DataFrame, horizon: int) -> AgentOutput:
+    def predict(self, X: pd.DataFrame, horizon: int, future: pd.DataFrame | None = None) -> AgentOutput:
         t0 = time.perf_counter()
         if self.fallback_agent is not None:
-            out = self.fallback_agent.predict(X, horizon)
+            out = self.fallback_agent.predict(X, horizon, future=future)
             out.agent = self.name
+            # A LightGBM forecast under XGBoost's name would duplicate a panel
+            # member and shrink the disagreement: flagged so it is excluded.
+            out.meta = {**out.meta, "fallback": "lightgbm (xgboost not installed)"}
             return out
 
         hist = X["load_mw"] if "load_mw" in X.columns else self.history
         y_hat = self._recursive_multi_step(
-            X, horizon, self._predict_row, history=hist
+            X, horizon, self._predict_row, history=hist, future=future
         )
         return AgentOutput(
             agent=self.name,

@@ -13,6 +13,7 @@ from cuad.agents.registry import (
     create_agent,
     load_best_params,
 )
+from cuad.agents.tools import future_context
 from cuad.config.settings import Settings, get_settings
 from cuad.data.schemas import CVFold, CVFoldMetrics, CVResult, SplitSpec
 from cuad.data.splits import load_splits, slice_by_split
@@ -98,7 +99,9 @@ def evaluate_fold(
         ctx = history[cols].dropna()
         if ctx.empty:
             continue
-        pred = agent.predict(ctx, horizon=horizon)
+        # The forecast hour's weather and calendar, as in the benchmark.
+        future = future_context(train_df.iloc[origin + 1: origin + 1 + horizon])
+        pred = agent.predict(ctx, horizon=horizon, future=future)
         y_hat.append(pred.y_hat[0])
         y_true.append(float(train_df.iloc[origin + 1]["load_mw"]))
 
