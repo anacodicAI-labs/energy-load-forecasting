@@ -203,13 +203,13 @@ All agents implement a common [`BaseAgent`](src/cuad/agents/base.py) interface w
 | LSTM | `lstm` | Univariate sequence model with 168 h lookback; requires `torch` |
 | SARIMA | `sarima` | Univariate seasonal ARIMA via statsmodels |
 | Quantile | `quantile` | LightGBM with a quantile loss (median + 5 % / 95 %) |
-| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model (`chronos-t5-tiny`), univariate |
+| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model (`chronos-bolt-base`), univariate |
 
 An agent whose backend is missing does not silently become something else in the panel. Its output is flagged `meta.stub` (Chronos placeholder), `meta.fallback` (SARIMA/LSTM seasonal naive, XGBoost→LightGBM) or `meta.error`, and every flagged output is **excluded** from the point forecast and the disagreement for that origin (`uncertainty.aggregate.degraded_reason`). At least two usable forecasts are required. The benchmark records how often each member was excluded (`exclusions` in the CUAD result), and it stops if a member is unusable at every calibration origin.
 
 Default panel (the paper's seven): `ridge, lightgbm, xgboost, lstm, sarima, quantile, foundation_ts`. Configure via `PANELCAST_AGENTS_PANEL=ridge,lightgbm,xgboost` or similar.
 
-Chronos is `amazon/chronos-t5-tiny` by default (`PANELCAST_AGENTS_FOUNDATION_MODEL`; any T5 or Bolt checkpoint `BaseChronosPipeline` loads), run on the GPU when there is one (`PANELCAST_AGENTS_FOUNDATION_DEVICE=auto`), with 512 h of load history. The weights download from Hugging Face on first use; on a cluster whose compute nodes are offline, load the model once on a login node with `HF_HOME` pointing at project storage, then set `HF_HUB_OFFLINE=1` in jobs. If Chronos cannot load, the stub records why in `meta.reason`.
+Chronos is `amazon/chronos-bolt-base` by default (the paper's checkpoint) (`PANELCAST_AGENTS_FOUNDATION_MODEL`; any T5 or Bolt checkpoint `BaseChronosPipeline` loads), run on the GPU when there is one (`PANELCAST_AGENTS_FOUNDATION_DEVICE=auto`), with 512 h of load history. The weights download from Hugging Face on first use; on a cluster whose compute nodes are offline, load the model once on a login node with `HF_HOME` pointing at project storage, then set `HF_HUB_OFFLINE=1` in jobs. If Chronos cannot load, the stub records why in `meta.reason`.
 
 ---
 
@@ -441,7 +441,7 @@ Copy `.env.example` to `.env` and fill in credentials. Everything except the cre
 | `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction (`split_mode=fraction`) |
 | `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction (`split_mode=fraction`) |
 | `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,xgboost,lstm,sarima,quantile,foundation_ts` | Active agents |
-| `PANELCAST_AGENTS_FOUNDATION_MODEL` | `amazon/chronos-t5-tiny` | Chronos checkpoint (T5 or Bolt) |
+| `PANELCAST_AGENTS_FOUNDATION_MODEL` | `amazon/chronos-bolt-base` | Chronos checkpoint (T5 or Bolt) |
 | `PANELCAST_AGENTS_FOUNDATION_DEVICE` | `auto` | `auto` (cuda if available) / `cpu` / `cuda` |
 | `PANELCAST_AGENTS_USE_TUNED_PARAMS` | `false` | Load params from `results/best_params.json` |
 | `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |
