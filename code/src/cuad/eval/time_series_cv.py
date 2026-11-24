@@ -75,7 +75,15 @@ def evaluate_fold(
     hyperparams: dict[str, Any] | None = None,
     settings: Settings | None = None,
 ) -> CVFoldMetrics:
-    """Rolling one-step forecasts on the fold validation window."""
+    """Multi-step forecasts issued every `step` hours across the validation window.
+
+    Each origin is the last observed hour. The agent is refit on everything up to
+    it and forecasts the next `horizon` hours with those hours' observed weather
+    and calendar, as in the benchmark. Every lead 1..horizon is scored, so CV
+    (and tuning, which ranks on it) measures the task the panel is evaluated on.
+    The first origin is the hour before the window, so the window's first hour is
+    scored and never trained on; no forecast reaches past the window.
+    """
     s = settings or get_settings()
     hp = dict(hyperparams or {})
     cols = [c for c in FEATURE_COLS if c in train_df.columns]
@@ -84,9 +92,9 @@ def evaluate_fold(
 
     y_true: list[float] = []
     y_hat: list[float] = []
-    last_origin = fold.val_end - horizon
-    for origin in range(fold.val_start, last_origin, step):
-        if origin + 1 >= len(train_df):
+    last_origin = fold.val_end - horizon  # exclusive: origin + horizon <= val_end - 1
+    for origin in range(fold.val_start - 1, last_origin, step):
+        if origin + horizon >= len(train_df):
             break
         if origin < min_rows:
             continue
@@ -99,11 +107,14 @@ def evaluate_fold(
         ctx = history[cols].dropna()
         if ctx.empty:
             continue
-        # The forecast hour's weather and calendar, as in the benchmark.
-        future = future_context(train_df.iloc[origin + 1: origin + 1 + horizon])
-        pred = agent.predict(ctx, horizon=horizon, future=future)
-        y_hat.append(pred.y_hat[0])
-        y_true.append(float(train_df.iloc[origin + 1]["load_mw"]))
+        target = train_df.iloc[origin + 1: origin + 1 + horizon]
+        # The forecast hours' weather and calendar, as in the benchmark.
+        pred = agent.predict(ctx, horizon=horizon, future=future_context(target))
+        yh = np.asarray(pred.y_hat, dtype=float)[:horizon]
+        yt = target["load_mw"].to_numpy(dtype=float)[: len(yh)]
+        ok = np.isfinite(yh) & np.isfinite(yt)
+        y_hat.extend(yh[ok].tolist())
+        y_true.extend(yt[ok].tolist())
 
     if not y_true:
         return CVFoldMetrics(fold_id=fold.fold_id, n_samples=0, MAPE=0.0, RMSE=0.0, MAE=0.0)
@@ -177,7 +188,7 @@ def run_cv_evaluation(
         val_rows=val_rows or s.cv_val_rows,
     )
     hp = hyperparams or {}
-    h = horizon if horizon is not None else 1
+    h = int(horizon if horizon is not None else s.cv_horizon)
     st = step or s.cv_step
 
     fold_metrics = [
@@ -200,8 +211,10 @@ def run_cv_eval_all(
     *,
     settings: Settings | None = None,
     fast: bool = False,
+    horizon: int | None = None,
 ) -> dict[str, Any]:
     s = settings or get_settings()
+    h = int(horizon if horizon is not None else s.cv_horizon)
     names = agents or s.panel_names()
     if s.foundation_enabled is False:
         names = [n for n in names if n != "foundation_ts"]
@@ -233,12 +246,13 @@ def run_cv_eval_all(
             n_folds=n_folds,
             min_train_rows=min_train,
             val_rows=val_rows,
+            horizon=h,
             step=step,
             settings=s,
         )
         results.append(cv.model_dump())
 
-    payload = {"dataset": s.data_region, "agents": results}
+    payload = {"dataset": s.data_region, "horizon": h, "agents": results}
     out = s.results_dir / "cv_eval.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")

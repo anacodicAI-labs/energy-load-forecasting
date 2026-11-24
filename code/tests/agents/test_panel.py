@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from cuad.agents.base import AgentConfig
 from cuad.agents.registry import AGENT_CLASSES, AGENT_FAMILIES, build_panel
@@ -89,3 +90,20 @@ def test_forecast_starts_from_context_not_train_end():
     out = forecast("ridge", ctx, horizon=6, train_df=train)
     assert "error" not in out.meta
     assert np.mean(out.y_hat) > 13_500
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_run_panel_needs_two_working_members_on_both_paths(monkeypatch, parallel):
+    from cuad.agents import tools
+    from cuad.data.schemas import AgentOutput
+
+    def fake_one(name, features, train_df, horizon, future):
+        meta = {} if name == "ridge" else {"error": "fit failed"}
+        return AgentOutput(agent=name, y_hat=[1.0] * horizon, latency_ms=1.0, meta=meta)
+
+    monkeypatch.setattr(tools, "_fit_predict_one", fake_one)
+    with pytest.raises(RuntimeError, match="needs ≥2"):
+        tools.run_panel(
+            pd.DataFrame(), 2, pd.DataFrame(),
+            parallel=parallel, agent_names=["ridge", "lightgbm", "xgboost"],
+        )
