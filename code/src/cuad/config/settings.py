@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     foundation_enabled: bool = Field(default=True, validation_alias="PANELCAST_AGENTS_FOUNDATION_ENABLED")
     # Any Chronos checkpoint BaseChronosPipeline loads (T5 or Bolt), and where
     # to run it: "auto" = cuda if available, else cpu.
-    foundation_model: str = Field(default="amazon/chronos-t5-tiny", validation_alias="PANELCAST_AGENTS_FOUNDATION_MODEL")
+    foundation_model: str = Field(default="amazon/chronos-bolt-base", validation_alias="PANELCAST_AGENTS_FOUNDATION_MODEL")
     foundation_device: str = Field(default="auto", validation_alias="PANELCAST_AGENTS_FOUNDATION_DEVICE")
     lstm_lookback: int = Field(default=168, validation_alias="PANELCAST_AGENTS_LSTM_LOOKBACK")
     use_tuned_params: bool = Field(default=False, validation_alias="PANELCAST_AGENTS_USE_TUNED_PARAMS")

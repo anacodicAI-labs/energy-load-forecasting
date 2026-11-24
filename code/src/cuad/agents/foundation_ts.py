@@ -61,9 +61,10 @@ class FoundationTSAgent(BaseAgent):
         import torch
 
         try:
-            # chronos >= 1.4, T5 and Bolt alike: (quantiles [batch, h, q], mean)
+            # chronos >= 1.4, T5 and Bolt alike: (quantiles [batch, h, q], mean).
+            # The series goes in positionally: 1.x names it `context`, 2.x `inputs`.
             quantiles, _ = self._pipeline.predict_quantiles(
-                context=context, prediction_length=horizon, quantile_levels=[0.5]
+                context, prediction_length=horizon, quantile_levels=[0.5]
             )
             return quantiles[0, :, 0].to(torch.float32).tolist()
         except AttributeError:
