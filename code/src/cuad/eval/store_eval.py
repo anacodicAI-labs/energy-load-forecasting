@@ -16,10 +16,11 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.stats import norm
 
 from cuad.agents.registry import EXOGENOUS_FEATURE_AGENTS
 from cuad.config.settings import Settings
-from cuad.eval.metrics import dm_test, mape, picp, pinaw, r2, winkler
+from cuad.eval.metrics import block_bootstrap_origins, dm_test, hourly_scores, mape, metric_cis, picp, pinaw, r2, sharpness, winkler
 from cuad.uncertainty.aggregate import MIN_PANEL
 from cuad.uncertainty.conformal import (
     aci_by_lead,
@@ -27,6 +28,7 @@ from cuad.uncertainty.conformal import (
     apply_interval,
     apply_per_lead,
     apply_two_sided,
+    conformal_quantile,
     fit_constant_width,
     fit_per_lead,
     fit_split_conformal,
@@ -34,12 +36,39 @@ from cuad.uncertainty.conformal import (
     resolve_beta,
 )
 
-CUAD_VARIANTS = ("cuad", "cuad_pooled", "cuad_aci")  # same point forecast: no DM test
-ENSEMBLE_METHODS = frozenset({*CUAD_VARIANTS, "constant_width"})
+CUAD_VARIANTS = ("cuad", "cuad_pooled", "cuad_aci")
+# Interval methods on the panel mean: they share CUAD's point forecast, so a
+# DM test against CUAD would compare a forecast with itself (no DM row).
+SAME_POINT = frozenset({*CUAD_VARIANTS, "constant_width", "constant_width_lead", "raw_spread", "volatility_scaled"})
+ENSEMBLE_METHODS = SAME_POINT
+# The member whose own 5 % / 95 % LightGBM quantile bands CQR conformalizes.
+CQR_MEMBER = "quantile"
 
 
 def members(meta: dict) -> list[str]:
     return list(meta["panel"])
+
+
+def boot_indices(meta: dict, s: Settings, n_rows: int) -> np.ndarray:
+    """The origin resample every CI of one store uses (same days for every method).
+
+    Moving blocks of ``PANELCAST_EVAL_BOOTSTRAP_BLOCK_DAYS`` worth of origins,
+    ``PANELCAST_EVAL_BOOTSTRAP_N`` draws, seeded by ``PANELCAST_SEED``.
+    """
+    h = int(meta["horizon"])
+    block = s.bootstrap_block_origins(int(meta["origins"]["spacing_h"]))
+    return block_bootstrap_origins(n_rows // h, block=block, n_bootstrap=s.eval_bootstrap_n, seed=s.seed)
+
+
+def bootstrap_info(meta: dict, s: Settings) -> dict[str, Any]:
+    return {
+        "scheme": "moving-block bootstrap over forecast origins, percentile intervals",
+        "block_origins": s.bootstrap_block_origins(int(meta["origins"]["spacing_h"])),
+        "block_days": s.eval_bootstrap_block_days,
+        "n_bootstrap": s.eval_bootstrap_n,
+        "confidence": 0.95,
+        "seed": s.seed,
+    }
 
 
 def _split(store: pd.DataFrame, split: str) -> pd.DataFrame:
@@ -129,7 +158,87 @@ def cuad_intervals(store: pd.DataFrame, meta: dict, s: Settings, *, use: list[st
         "beta": beta, "q_hat_by_lead": list(lead_cal.q_hat), "pooled_q_hat": pooled_q, "cw_q_hat": cw_q,
         "calibration_origins_dropped": cal["origins_dropped"],
         "_cal": (cp, cs, cy),
+        "_cal_vol": cal["vol24"], "_test_vol": test["vol24"],
     }
+
+
+def _cqr(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any] | None:
+    """Conformalized quantile regression (Romano et al. 2019), one correction per lead.
+
+    Base bands: the CQR_MEMBER's own 5 % / 95 % LightGBM quantile forecasts
+    (q0.05__ / q0.95__ columns). Score E = max(lo - y, y - hi) on the
+    calibration split; Q_h is the ceil((n_h+1)(1-alpha))-th smallest of lead
+    h's scores; the interval is [lo - Q_h, hi + Q_h]. The point forecast is
+    the member's median. None when the member or its bands are missing.
+    """
+    lo_c, hi_c, pred_c, st_c = (f"q0.05__{CQR_MEMBER}", f"q0.95__{CQR_MEMBER}",
+                                f"pred__{CQR_MEMBER}", f"status__{CQR_MEMBER}")
+    if not {lo_c, hi_c, pred_c, st_c} <= set(store.columns):
+        return None
+    h = int(meta["horizon"])
+
+    cal = _split(store, "calibration")
+    ok = ((cal[st_c] == "") & cal[[lo_c, hi_c]].notna().all(axis=1)).to_numpy().reshape(-1, h).all(axis=1)
+    lo = cal[lo_c].to_numpy(dtype=float).reshape(-1, h)[ok]
+    hi = cal[hi_c].to_numpy(dtype=float).reshape(-1, h)[ok]
+    y = cal["y_true"].to_numpy(dtype=float).reshape(-1, h)[ok]
+    scores = np.maximum(lo - y, y - hi)
+    q = np.array([conformal_quantile(scores[:, k], s.alpha) for k in range(h)])
+
+    test = _split(store, "test")
+    t_lo, t_hi = test[lo_c].to_numpy(dtype=float), test[hi_c].to_numpy(dtype=float)
+    if not (np.isfinite(t_lo).all() and np.isfinite(t_hi).all()):
+        return None
+    q_rows = np.tile(q, len(test) // h)
+    return {
+        "point": test[pred_c].to_numpy(dtype=float).tolist(),
+        "lo": (t_lo - q_rows).tolist(),
+        "hi": (t_hi + q_rows).tolist(),
+        "q_hat_by_lead": q.tolist(),
+        "n_calibration_origins": int(ok.sum()),
+    }
+
+
+def interval_baselines(store: pd.DataFrame, meta: dict, s: Settings, cu: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The comparison intervals of paper Table 3, on CUAD's own forecasts where they share them.
+
+    raw_spread          point +- z_(1-alpha/2) * spread: the disagreement taken
+                        at face value, no calibration
+    constant_width_lead |y - point| calibrated per lead: per-lead calibration
+                        WITHOUT disagreement, so CUAD vs this isolates what
+                        disagreement adds
+    volatility_scaled   CUAD with the panel spread replaced by the 24 h load
+                        volatility known at issue time (vol24), same beta rule
+                        and per-lead factors: does disagreement add anything
+                        beyond recent volatility? (RQ1)
+    cqr                 conformalized quantile regression on the CQR_MEMBER
+    """
+    h = int(meta["horizon"])
+    cp, _, cy = cu["_cal"]
+    tp, ts = np.asarray(cu["point"]), np.asarray(cu["spread"])
+    out: dict[str, dict[str, Any]] = {}
+
+    z = float(norm.ppf(1 - s.alpha / 2))
+    out["raw_spread"] = {"point": cu["point"], "lo": (tp - z * ts).tolist(), "hi": (tp + z * ts).tolist(), "z": z}
+
+    ones_cal, ones_test = [1.0] * len(cp), [1.0] * len(tp)
+    cw = fit_per_lead(cp, ones_cal, cy, h, s.alpha, beta=0.0)
+    iv = apply_per_lead(cu["point"], ones_test, cw, alpha=s.alpha)
+    out["constant_width_lead"] = {"point": cu["point"], "lo": iv.lo, "hi": iv.hi, "q_hat_by_lead": list(cw.q_hat)}
+
+    cal_vol, test_vol = np.asarray(cu["_cal_vol"], dtype=float), np.asarray(cu["_test_vol"], dtype=float)
+    if np.isfinite(cal_vol).all() and np.isfinite(test_vol).all():
+        beta_v = resolve_beta(s.spread_beta, cal_vol)
+        vol_cal = fit_per_lead(cp, cal_vol.tolist(), cy, h, s.alpha, beta=beta_v)
+        iv = apply_per_lead(cu["point"], test_vol.tolist(), vol_cal, alpha=s.alpha)
+        out["volatility_scaled"] = {
+            "point": cu["point"], "lo": iv.lo, "hi": iv.hi, "beta": beta_v, "q_hat_by_lead": list(vol_cal.q_hat),
+        }
+
+    cqr = _cqr(store, meta, s)
+    if cqr is not None:
+        out["cqr"] = cqr
+    return out
 
 
 def method_raws(store: pd.DataFrame, meta: dict, s: Settings) -> tuple[dict[str, dict], dict[str, Any]]:
@@ -137,8 +246,10 @@ def method_raws(store: pd.DataFrame, meta: dict, s: Settings) -> tuple[dict[str,
 
     Rows: the external baselines, each panel member alone (fallback forecasts
     included, as a single-model row always reported them; refused only if
-    every origin was a fallback, or if it raised anywhere), constant_width,
-    cuad, cuad_pooled, cuad_aci. All are scored on the same test hours.
+    every origin was a fallback, or if it raised anywhere), the comparison
+    intervals (``interval_baselines``: raw_spread, constant_width_lead,
+    volatility_scaled, cqr), constant_width, cuad, cuad_pooled, cuad_aci.
+    All are scored on the same test hours.
     """
     h = int(meta["horizon"])
     test = _split(store, "test")
@@ -166,6 +277,15 @@ def method_raws(store: pd.DataFrame, meta: dict, s: Settings) -> tuple[dict[str,
 
     cu = cuad_intervals(store, meta, s)
     point = cu["point"]
+    extra = interval_baselines(store, meta, s, cu)
+    for name in ("raw_spread", "constant_width_lead", "volatility_scaled", "cqr"):
+        if name in extra:
+            raws[name] = {"y_true": cu["y_true"], "point": extra[name]["point"], "lo": extra[name]["lo"], "hi": extra[name]["hi"]}
+        else:
+            notes["skipped"][name] = (
+                f"no usable {CQR_MEMBER} quantile bands" if name == "cqr" else "vol24 missing or not finite"
+            )
+    notes["interval_baselines"] = extra
     raws["constant_width"] = {"y_true": cu["y_true"], "point": point, "lo": cu["cw_lo"], "hi": cu["cw_hi"]}
     raws["cuad"] = {"y_true": cu["y_true"], "point": point, "lo": cu["lo"], "hi": cu["hi"]}
     raws["cuad_pooled"] = {"y_true": cu["y_true"], "point": point, "lo": cu["pooled_lo"], "hi": cu["pooled_hi"]}
@@ -182,6 +302,8 @@ def _n_predictors(method: str, meta: dict) -> int:
         return present if any(m in EXOGENOUS_FEATURE_AGENTS for m in members(meta)) else 0
     if method.endswith("_alone"):
         return present if method[: -len("_alone")] in EXOGENOUS_FEATURE_AGENTS else 0
+    if method == "cqr":
+        return present if CQR_MEMBER in EXOGENOUS_FEATURE_AGENTS else 0
     return 0  # external baselines are univariate
 
 
@@ -215,37 +337,57 @@ def cost(store: pd.DataFrame, meta: dict) -> dict[str, dict[str, float | int | N
     return out
 
 
-def evaluate_store(store: pd.DataFrame, meta: dict, s: Settings, *, dataset: str = "iso_ne") -> tuple[list[dict], dict]:
-    """Benchmark rows (with DM tests against CUAD) and CUAD details for one horizon."""
+def evaluate_store(
+    store: pd.DataFrame,
+    meta: dict,
+    s: Settings,
+    *,
+    dataset: str = "iso_ne",
+    raws_notes: tuple[dict, dict] | None = None,
+) -> tuple[list[dict], dict]:
+    """Benchmark rows (with DM tests against CUAD) and CUAD details for one horizon.
+
+    ``raws_notes`` is ``method_raws``' output when the caller already has it.
+    Every row's CIs come from the same origin resample (``boot_indices``).
+    """
     from cuad.eval.runner import score_row
 
     h = int(meta["horizon"])
-    raws, notes = method_raws(store, meta, s)
+    raws, notes = raws_notes or method_raws(store, meta, s)
+    idx = boot_indices(meta, s, len(raws["cuad"]["y_true"]))
     rows = [
-        score_row(name, h, raw, n_predictors=_n_predictors(name, meta), dataset=dataset, alpha=s.alpha, seed=s.seed)
+        score_row(
+            name, h, raw, n_predictors=_n_predictors(name, meta), dataset=dataset,
+            alpha=s.alpha, seed=s.seed, boot_idx=idx,
+        )
         for name, raw in raws.items()
     ]
     cuad_point, y = raws["cuad"]["point"], raws["cuad"]["y_true"]
     for row in rows:
-        if row["method"] in CUAD_VARIANTS:
+        if row["method"] in SAME_POINT:
             row["DM_stat"] = row["DM_p_value"] = None
             continue
         dm = dm_test(y, cuad_point, raws[row["method"]]["point"], h=h, crit="MAE")
         row["DM_stat"], row["DM_p_value"] = dm["DM_stat"], dm["p_value"]
 
     cu = notes["cuad"]
+    extra = notes["interval_baselines"]
     details = {
         "agents": members(meta),
         "beta": cu["beta"],
         "q_hat_by_lead": cu["q_hat_by_lead"],
         "pooled_q_hat": cu["pooled_q_hat"],
         "constant_width_q_hat": cu["cw_q_hat"],
+        "interval_baselines": {
+            name: {k: v for k, v in d.items() if k not in ("point", "lo", "hi")} for name, d in extra.items()
+        },
         "exclusions": exclusions(store, meta),
         "calibration_origins_dropped": cu["calibration_origins_dropped"],
         "cost": cost(store, meta),
         "origins": meta["origins"],
         "baseline_errors": meta.get("baseline_errors", {}),
         "rows_skipped": notes["skipped"],
+        "bootstrap": bootstrap_info(meta, s),
     }
     return rows, details
 
@@ -257,14 +399,19 @@ def _interval_metrics(y, lo, hi, alpha) -> dict[str, float]:
     return {"PICP": picp(y, lo, hi), "PINAW": pinaw(y, lo, hi), "Winkler": winkler(y, lo, hi, alpha=alpha)}
 
 
+def agent_variants(names: list[str]) -> dict[str, tuple[str | None, list[str]]]:
+    """{label: (removed member or None, members used)}: the full panel, then leave-one-out."""
+    variants: dict[str, tuple[str | None, list[str]]] = {"Full Panel": (None, list(names))}
+    if len(names) > MIN_PANEL:
+        variants.update({f"w/o {n}": (n, [m for m in names if m != n]) for n in names})
+    return variants
+
+
 def agent_ablation(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any]:
     """Leave one member out: re-fit beta and the per-lead factors on the rest, re-score."""
     names = members(meta)
-    variants = {"Full Panel": names}
-    if len(names) > 2:
-        variants.update({f"w/o {n}": [m for m in names if m != n] for n in names})
     results = []
-    for label, use in variants.items():
+    for label, (_, use) in agent_variants(names).items():
         cu = cuad_intervals(store, meta, s, use=use)
         results.append({
             "Variant": label,
@@ -298,3 +445,71 @@ def conformal_ablation(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str
             **_interval_metrics(yq, test["q0.05__quantile"].to_numpy()[ok], test["q0.95__quantile"].to_numpy()[ok], s.alpha),
         })
     return {"results": results, "beta": cu["beta"], "q_hat_by_lead": cu["q_hat_by_lead"]}
+
+
+# Paper Table 4: each row changes one choice from the default (std spread,
+# median beta, one factor per lead time).
+DESIGN_VARIANTS: tuple[tuple[str, dict[str, str]], ...] = (
+    ("Default", {}),
+    ("Spread = interquartile range", {"spread_metric": "iqr"}),
+    ("Spread = range", {"spread_metric": "range"}),
+    ("Floor beta = 0", {"spread_beta": "0"}),
+    ("Floor beta = 10th percentile", {"spread_beta": "p10"}),
+)
+
+
+def _design_row(
+    label: str, y, lo, hi, alpha: float, beta: float, q: list[float], *, horizon: int, idx: np.ndarray
+) -> dict[str, Any]:
+    cis = metric_cis(hourly_scores(y, None, lo, hi, alpha=alpha), horizon=horizon, idx=idx)
+    row: dict[str, Any] = {
+        "Variant": label,
+        **_interval_metrics(y, lo, hi, alpha),
+        "Width_MW": sharpness(lo, hi),
+        "beta": beta,
+        "q_hat_min": float(min(q)),
+        "q_hat_max": float(max(q)),
+    }
+    for metric in ("PICP", "Width_MW", "Winkler"):
+        row[f"{metric}_CI_lower"], row[f"{metric}_CI_upper"] = cis[metric]
+    return row
+
+
+def design_ablation(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any]:
+    """Spread measure, floor and pooling, one change at a time, on the same forecasts."""
+    h = int(meta["horizon"])
+    results = []
+    default = None
+    idx = None
+    for label, update in DESIGN_VARIANTS:
+        cu = cuad_intervals(store, meta, s.model_copy(update=update))
+        default = default or cu
+        idx = boot_indices(meta, s, len(cu["y_true"])) if idx is None else idx
+        results.append(_design_row(
+            label, cu["y_true"], cu["lo"], cu["hi"], s.alpha, cu["beta"], cu["q_hat_by_lead"], horizon=h, idx=idx,
+        ))
+    results.append(_design_row(
+        "Pooled factor over lead times", default["y_true"], default["pooled_lo"], default["pooled_hi"],
+        s.alpha, default["beta"], [default["pooled_q_hat"]], horizon=h, idx=idx,
+    ))
+    return {
+        "results": results,
+        "default": {"spread_metric": s.spread_metric, "spread_beta": s.spread_beta, "calibration": "per lead"},
+        "bootstrap": bootstrap_info(meta, s),
+    }
+
+
+def calibration_mape(store: pd.DataFrame, meta: dict) -> dict[str, float]:
+    """Each member's MAPE over its usable calibration-year forecasts.
+
+    Picks the "best single panel member" of Table 2 without looking at the test year.
+    """
+    cal = _split(store, "calibration")
+    y = cal["y_true"].to_numpy(dtype=float)
+    out = {}
+    for m in members(meta):
+        pred = cal[f"pred__{m}"].to_numpy(dtype=float)
+        ok = (cal[f"status__{m}"] == "").to_numpy() & np.isfinite(pred)
+        if ok.any():
+            out[m] = mape(y[ok], pred[ok])
+    return out

@@ -22,6 +22,24 @@ STAGE_FN = {
 }
 
 
+def resolve_stage(stage: str) -> str:
+    """Map a user-facing stage name to its STAGE_ORDER entry.
+
+    Accepts the full name ("r3_aggregate"), the short form ("r3", "R3"), the
+    bare number ("3") or the suffix ("aggregate").
+    """
+    key = str(stage).strip().lower()
+    if key in STAGE_ORDER:
+        return key
+    if key.isdigit():
+        key = f"r{key}"
+    for name in STAGE_ORDER:
+        short, _, suffix = name.partition("_")
+        if key in (short, suffix):
+            return name
+    raise ValueError(f"Unknown stage {stage!r}; expected r1..r5 or one of {STAGE_ORDER}")
+
+
 def _telemetry(stage: str, detail: str = "") -> dict:
     return {"stage": stage, "ts": datetime.now(timezone.utc).isoformat(), "detail": detail}
 
@@ -96,9 +114,7 @@ def run_pipeline(
         return state
 
     if from_run and stage:
-        start = stage if stage.startswith("r") else f"r{stage}"
-        if start not in STAGE_ORDER:
-            raise ValueError(f"Unknown stage {stage}; expected one of {STAGE_ORDER}")
+        start = resolve_stage(stage)
         state = hydrate_from_run(from_run, start)
         state["run_id"] = run_id
         state["region"] = region

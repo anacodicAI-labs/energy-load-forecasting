@@ -309,6 +309,31 @@ def stratified_coverage(
     }
 
 
+def block_bootstrap_origins(
+    n_origins: int,
+    *,
+    block: int = 1,
+    n_bootstrap: int = 1_000,
+    seed: int = 42,
+) -> np.ndarray:
+    """Resampled forecast-origin indices, shape (n_bootstrap, n_origins).
+
+    Each origin's ``horizon`` hours always travel together. ``block`` = 1 draws
+    origins independently. ``block`` > 1 is the moving-block bootstrap (Kunsch
+    1989): runs of ``block`` consecutive origins, so dependence between
+    neighbouring days (a multi-day heatwave) stays inside a draw. With fewer
+    than 2 * block origins it falls back to block = 1.
+    """
+    if n_origins <= 0:
+        raise ValueError("need at least one origin")
+    rng = np.random.default_rng(seed)
+    if block <= 1 or n_origins < 2 * block:
+        return rng.integers(0, n_origins, size=(n_bootstrap, n_origins))
+    n_blocks = -(-n_origins // block)
+    starts = rng.integers(0, n_origins - block + 1, size=(n_bootstrap, n_blocks))
+    return (starts[:, :, None] + np.arange(block)).reshape(n_bootstrap, -1)[:, :n_origins]
+
+
 def bootstrap_ci(
     metric_fn: Callable[..., float],
     arrays: list[list[float]],
@@ -317,7 +342,12 @@ def bootstrap_ci(
     n_bootstrap: int = 1_000,
     confidence: float = 0.95,
     seed: int = 42,
+    block: int = 1,
 ) -> tuple[float, float]:
+    """Percentile CI of ``metric_fn(*arrays)`` over resampled forecast origins.
+
+    ``arrays`` are flat in (origin, lead) order, ``horizon`` rows per origin.
+    """
     values = [np.asarray(a, dtype=float) for a in arrays]
 
     if horizon <= 0:
@@ -329,14 +359,93 @@ def bootstrap_ci(
 
     n_origins = len(values[0]) // horizon
     blocks = [a.reshape(n_origins, horizon) for a in values]
-    rng = np.random.default_rng(seed)
-    estimates = []
-
-    for _ in range(n_bootstrap):
-        sampled_origins = rng.integers(0, n_origins, size=n_origins)
-        sample = [a[sampled_origins].reshape(-1).tolist() for a in blocks]
-        estimates.append(metric_fn(*sample))
+    idx = block_bootstrap_origins(n_origins, block=block, n_bootstrap=n_bootstrap, seed=seed)
+    estimates = [metric_fn(*[a[sample].reshape(-1) for a in blocks]) for sample in idx]
 
     tail = (1.0 - confidence) / 2.0
     lower, upper = np.quantile(estimates, [tail, 1.0 - tail])
     return float(lower), float(upper)
+
+
+# --- every summary metric as the mean of an hourly score --------------------
+#
+# MAPE, MAE, RMSE (through the mean squared error), coverage, width, Winkler,
+# pinball and the energy score are all means over hours. Every origin has the
+# same number of hours, so a bootstrap mean is the mean of per-origin means
+# over the resampled origins: one resample matrix serves every metric and
+# every method, which also makes method-vs-method differences paired.
+
+# summary metric -> (hourly score, transform of its mean)
+SUMMARY_METRICS: dict[str, tuple[str, Callable[[np.ndarray], np.ndarray] | None]] = {
+    "MAPE": ("ape", None),
+    "RMSE": ("se", np.sqrt),
+    "MAE": ("ae", None),
+    "PICP": ("covered", None),
+    "Width_MW": ("width", None),
+    "Winkler": ("winkler", None),
+    "Pinball": ("pinball", None),
+    "Energy_Score": ("energy", None),
+}
+
+
+def hourly_scores(
+    y_true,
+    point=None,
+    lo=None,
+    hi=None,
+    *,
+    alpha: float = 0.1,
+) -> dict[str, np.ndarray]:
+    """Per-hour scores whose means are the summary metrics (see ``SUMMARY_METRICS``)."""
+    y = np.asarray(y_true, dtype=float)
+    out: dict[str, np.ndarray] = {}
+    if point is not None:
+        e = y - np.asarray(point, dtype=float)
+        out["ape"] = np.abs(e) / np.clip(y, 1e-6, None) * 100
+        out["ae"] = np.abs(e)
+        out["se"] = e**2
+    if lo is not None and hi is not None:
+        a, b = np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
+        below, above = y < a, y > b
+        width = b - a
+        out["covered"] = (~below & ~above).astype(float)
+        out["width"] = width
+        out["winkler"] = width + (2 / alpha) * (a - y) * below + (2 / alpha) * (y - b) * above
+
+        def _pin(q, tau):
+            d = y - q
+            return np.maximum(tau * d, (tau - 1) * d)
+
+        out["pinball"] = (_pin(a, alpha / 2) + _pin(b, 1 - alpha / 2)) / 2
+        u = np.clip(y, a, b)
+        safe_w = np.where(width > 0, width, 1.0)
+        inside = np.where(width > 0, ((u - a) ** 2 + (b - u) ** 2) / (2 * safe_w), 0.0)
+        out["energy"] = np.abs(y - u) + inside - width / 6
+    return out
+
+
+def origin_means(scores: np.ndarray, horizon: int) -> np.ndarray:
+    return np.asarray(scores, dtype=float).reshape(-1, horizon).mean(axis=1)
+
+
+def percentile_ci(samples: np.ndarray, confidence: float = 0.95) -> tuple[float, float]:
+    tail = (1.0 - confidence) / 2.0
+    lo, hi = np.nanquantile(np.asarray(samples, dtype=float), [tail, 1.0 - tail])
+    return float(lo), float(hi)
+
+
+def metric_cis(
+    scores: dict[str, np.ndarray],
+    *,
+    horizon: int,
+    idx: np.ndarray,
+    confidence: float = 0.95,
+) -> dict[str, tuple[float, float]]:
+    """{metric: (lower, upper)} for every summary metric ``scores`` supports."""
+    out: dict[str, tuple[float, float]] = {}
+    for metric, (key, transform) in SUMMARY_METRICS.items():
+        if key not in scores:
+            continue
+        boot = origin_means(scores[key], horizon)[idx].mean(axis=1)
+        out[metric] = percentile_ci(transform(boot) if transform else boot, confidence)
+    return out

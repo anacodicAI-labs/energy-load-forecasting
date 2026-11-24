@@ -9,6 +9,8 @@ __pycache__/
 # Artifacts
 runs/
 saved_models/
+# ...except the hand-written run used as a test fixture (test_cost_table)
+!code/tests/eval/fixtures/runs/
 
 
 # Data caches (regenerate via build-data). Anchored to code/ where the data lives;
@@ -22,7 +24,9 @@ code/data/processed/
 # Exception: the ResStock HVAC buildings are tracked PAPER INPUTS, not
 # regenerable caches. They have no fetch code (downloaded from the OEDI data
 # lake) and each carries a provenance sidecar. The MA buildings are the
-# heat-pump sensitivity set produced by scripts/select_hvac_building.py.
+# heat-pump sensitivity set. They and their selection script were removed from
+# the tree in 0617609; recover them with
+#   git checkout 1fd3040 -- code/scripts/select_hvac_building.py code/data/raw/nrel/
 !code/data/raw/nrel/
 code/data/raw/nrel/*
 !code/data/raw/nrel/bldg1_AL_week.parquet
