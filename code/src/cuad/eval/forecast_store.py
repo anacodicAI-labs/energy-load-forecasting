@@ -103,6 +103,25 @@ def _git_commit() -> str | None:
         return None
 
 
+def _git_dirty() -> bool | None:
+    """True when tracked files under code/ differ from the commit ``_git_commit`` names.
+
+    Then that commit alone does not reproduce the store. Changes outside code/
+    (other projects in the repo) are ignored. None when git is unavailable.
+    """
+    code_root = Path(__file__).resolve().parents[3]
+    try:
+        out = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no", "--", str(code_root)],
+            capture_output=True, text=True, timeout=10, cwd=code_root,
+        )
+        if out.returncode != 0:
+            return None
+        return bool(out.stdout.strip())
+    except Exception:
+        return None
+
+
 def regime_label(flag: Any) -> str:
     """event_flag -> regime name; missing means a normal hour."""
     if flag is None or (isinstance(flag, float) and math.isnan(flag)) or flag is pd.NA:
@@ -268,6 +287,8 @@ def generate_forecasts(
         },
         "hardware": hardware_summary(),
         "git_commit": _git_commit(),
+        "git_dirty": _git_dirty(),
+        "fold": s.fold or None,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     if save_dir is not None:

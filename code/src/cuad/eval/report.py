@@ -711,7 +711,7 @@ def write_report(store: pd.DataFrame, meta: dict, s: Settings, out_dir: Path | s
     written["headline"] = out / "headline.json"
 
     report_meta = {
-        "store": {k: meta.get(k) for k in ("version", "horizon", "region", "panel", "created_at", "git_commit", "hardware")},
+        "store": {k: meta.get(k) for k in ("version", "horizon", "region", "panel", "created_at", "git_commit", "git_dirty", "fold", "hardware")},
         "origins": meta.get("origins"),
         "bootstrap": store_eval.bootstrap_info(meta, s),
         "alpha": alpha,

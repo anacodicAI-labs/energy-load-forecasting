@@ -231,6 +231,18 @@ Features are built in [`feature_builder.py`](src/cuad/data/feature_builder.py) f
 
 Study period: **2019-01-01 → 2024-12-31** (`PANELCAST_DATA_START` / `_END`). Data splits are strictly temporal (no shuffling). The default `PANELCAST_DATA_SPLIT_MODE=calendar` cuts at US/Eastern midnight: **train 2019–2022, calibrate 2023, test 2024** (`PANELCAST_DATA_CAL_START` / `_TEST_START`). `split_mode=fraction` restores the 70 / 15 / 15 row split (`PANELCAST_DATA_TRAIN_FRAC` / `_CAL_FRAC`), which a short `--days` build needs. The regime thresholds are fitted on the train split only and saved in `splits.json` as `regime_thresholds`.
 
+ISO-NE's web service returns no hourly load before 2019-06-01 (an empty response, not an error; `build-data` prints it as a `GAP` line), so in practice the train split starts on 2019-06-08, once the 168 h lag is available.
+
+**Replication fold.** `PANELCAST_FOLD=<name>` runs the same method on other years without touching the main run: the fold gets its own `data/processed/<region>/folds/<name>/` (features, splits, and regime thresholds refitted on its own train years) and its own `results/folds/<name>/`, while the raw downloads are shared. `PANELCAST_DATA_TEST_END` ends the test split on a given local day. The paper's second fold calibrates on 2022 and tests on 2023, with nothing about the method changed:
+
+```bash
+export PANELCAST_FOLD=test2023 PANELCAST_DATA_CAL_START=2022-01-01 \
+       PANELCAST_DATA_TEST_START=2023-01-01 PANELCAST_DATA_TEST_END=2023-12-31
+python main.py build-data && python main.py eval && python main.py report
+```
+
+2023 was the calibration year of the main run, so this fold's test year is not untouched in the way 2024 is; it checks that the results replicate, it is not a second held-out test.
+
 ISO-NE load is downloaded one calendar year at a time and each year is cached (`data/raw/iso_ne/load_<first>_<last>.csv`), so an interrupted pull resumes and an older cache file that covers a year is reused. A year with any failed day is not cached, so the next run retries it.
 
 ### Weather provenance
@@ -384,7 +396,7 @@ A baseline that fails (missing package, or every forecast a fallback) is left ou
 | `ablation_conformal.csv` | — | calibration modes on the same forecasts |
 | `cost_latency.csv` | Table 5 | per member: training seconds, ms per forecast origin, device and hardware |
 | `headline.json` | abstract | the quoted numbers, including CUAD's Winkler and width reduction against each baseline (paired CIs) and stress-regime coverage |
-| `report_meta.json` | — | store provenance (commit, hardware, date), bootstrap scheme, how the test week was chosen |
+| `report_meta.json` | — | store provenance (commit, whether the code had uncommitted changes, fold, hardware, date), bootstrap scheme, how the test week was chosen |
 
 Two choices are fixed in code before any result is seen: Table 2's "best single member" is the one with the lowest **calibration-year** MAPE, and the headline compares CUAD with the **per-lead** constant-width interval (`constant_width_lead`), so the comparison isolates scaling by disagreement from per-lead calibration.
 
@@ -439,6 +451,8 @@ Copy `.env.example` to `.env` and fill in credentials. Everything except the cre
 | `PANELCAST_DATA_START` / `PANELCAST_DATA_END` | `2019-01-01` / `2024-12-31` | Study period build-data pulls |
 | `PANELCAST_DATA_SPLIT_MODE` | `calendar` | `calendar` (local-midnight boundaries) or `fraction` (row fractions) |
 | `PANELCAST_DATA_CAL_START` / `PANELCAST_DATA_TEST_START` | `2023-01-01` / `2024-01-01` | Calendar-split boundaries (US/Eastern midnight) |
+| `PANELCAST_DATA_TEST_END` | unset | Last local day of the test split (unset: end of the data) |
+| `PANELCAST_FOLD` | unset | Replication-fold name: separate processed data and `results/folds/<name>/` |
 | `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction (`split_mode=fraction`) |
 | `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction (`split_mode=fraction`) |
 | `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,xgboost,lstm,sarima,quantile,foundation_ts` | Active agents |
