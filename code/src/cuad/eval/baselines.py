@@ -433,9 +433,15 @@ def ets_forecast(
 
     y = history["load_mw"].dropna().astype(float)
 
+    # Damped additive trend (Gardner & McKenzie 1985), the standard Holt-Winters
+    # benchmark. An undamped trend fitted at a midnight origin extrapolates the
+    # overnight fall in load across the whole day: on the 2024 test year its
+    # error grew from 2 % at lead 1 to 36 % at lead 24 (18.9 % MAPE, worse than
+    # seasonal naive), which made ETS a strawman rather than a baseline.
     model = ExponentialSmoothing(
         y,
         trend="add",
+        damped_trend=True,
         seasonal="add",
         seasonal_periods=24,
         initialization_method="estimated",

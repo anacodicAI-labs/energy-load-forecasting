@@ -44,6 +44,9 @@ FULL_W, HALF_W = 6.9, 3.4  # inches: MDPI full text width / one column
 FIG6_METHODS = ("volatility_scaled", "constant_width_lead", "cqr", "cuad_pooled", "cuad", "cuad_aci")
 FIG8_METHODS = ("cuad", "cuad_aci", "constant_width_lead", "cqr", "volatility_scaled")
 FIG8_REGIMES = ("normal", "holiday", "heatwave", "cold_snap")
+# Fig 11: CUAD against the two per-lead baselines that do not use disagreement,
+# and CQR. The pooled constant width and ACI are in the CSV, not the figure.
+FIG11_METHODS = ("cuad", "constant_width_lead", "volatility_scaled", "cqr")
 
 
 def _rc() -> dict:
@@ -276,6 +279,50 @@ def fig10_leave_one_out(res: Path, out: Path) -> list[Path]:
     return _save(fig, out, "fig10_leave_one_out")
 
 
+DIFFICULTY_TITLES = {
+    "disagreement": "Model disagreement (within lead time)",
+    "volatility": "24 h load volatility at issue",
+    "temperature": "Distance of temperature from 18 °C",
+}
+
+
+def fig11_coverage_by_difficulty(res: Path, out: Path) -> list[Path]:
+    """Coverage per decile of each difficulty measure: easy hours left, hard hours right."""
+    df = pd.read_csv(res / "coverage_by_difficulty.csv")
+    measures = [m for m in DIFFICULTY_TITLES if (df["difficulty"] == m).any()]
+    methods = [m for m in FIG11_METHODS if (df["method"] == m).any()]
+    if not measures or not methods:
+        return []
+    fig, axes = _figure(FULL_W, 2.6, ncols=len(measures))
+    offsets = np.linspace(-0.24, 0.24, len(methods))
+    for ax, name in zip(axes, measures):
+        sub = df[(df["difficulty"] == name) & df["group"].str.match(r"^D\d+$")].copy()
+        sub["decile"] = sub["group"].str[1:].astype(int)
+        for off, m in zip(offsets, methods):
+            d = sub[sub["method"] == m].sort_values("decile")
+            c, mk = METHOD_STYLE[m]
+            ax.errorbar(d["decile"] + off, d["picp"], yerr=[d["picp"] - d["picp_lo"], d["picp_hi"] - d["picp"]],
+                        color=c, marker=mk, ms=3.5, lw=1.0, elinewidth=0.7, capsize=0, mec="white", mew=0.4,
+                        label=_label(df, m))
+        _target(ax)
+        ax.set_title(DIFFICULTY_TITLES[name])
+        ax.set_xticks([1, 10], ["D1\neasiest", "D10\nhardest"])
+        ax.set_xlim(0.4, 10.6)
+        ax.grid(axis="x", visible=False)
+    # one coverage scale for all panels, so a gap reads the same size in each
+    shown = df[df["method"].isin(methods) & df["group"].str.match(r"^D\d+$")]
+    lo, hi = min(shown["picp_lo"].min(), 0.9), max(shown["picp_hi"].max(), 0.9)
+    pad = 0.03 * (hi - lo)
+    for ax in axes:
+        ax.set_ylim(lo - pad, hi + pad)
+    for ax in axes[1:]:
+        ax.tick_params(labelleft=False)
+    axes[0].set_ylabel("Coverage")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside lower center", ncols=len(methods) + 1)
+    return _save(fig, out, "fig11_coverage_by_difficulty")
+
+
 FIGURES = {
     "panel_test_week.csv": fig1_test_week,
     "coverage_by_horizon.csv": fig6_coverage_by_lead,
@@ -283,6 +330,7 @@ FIGURES = {
     "coverage_by_regime.csv": fig8_coverage_by_regime,
     "coverage_rolling.csv": fig9_rolling_coverage,
     "ablation_agents.csv": fig10_leave_one_out,
+    "coverage_by_difficulty.csv": fig11_coverage_by_difficulty,
 }
 
 

@@ -16,6 +16,10 @@
                                  for reference. All with CIs
     coverage_by_regime.csv       Fig 8. Coverage, width and Winkler per regime
     coverage_rolling.csv         Fig 9. Trailing 30-day coverage on each test day
+    coverage_by_difficulty.csv   Fig 11. Coverage per decile of three difficulty
+                                 measures (disagreement within lead, vol24,
+                                 |temperature - 18 C|) and on the hardest /
+                                 easiest 20 % of hours, with CUAD's paired lead
     panel_test_week.csv          Fig 1. The test week with the most heatwave hours
     ablation_design.csv          Table 4
     ablation_agents.csv          Fig 10. Leave one member out, with paired CIs
@@ -85,6 +89,13 @@ REGIMES = ("all", "normal", "holiday", "heatwave", "cold_snap", "stress")
 STRESS = frozenset({"holiday", "heatwave", "cold_snap"})
 ROLLING_DAYS = 30
 WEEK_ORIGINS = 7
+# Coverage on easy vs hard hours (coverage_by_difficulty.csv), fixed before
+# the first look at it: deciles of three difficulty measures, and the hardest /
+# easiest two deciles (20 % of hours) as the summary groups.
+DECILES = 10
+HARD_DECILES = 2
+TEMP_BASE_C = 18.0
+DIFFICULTY_METHODS = ("cuad", "cuad_aci", "constant_width_lead", "constant_width", "volatility_scaled", "cqr")
 
 
 def label(method: str) -> str:
@@ -117,6 +128,11 @@ def test_context(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any]
     else:
         regime = _regimes_from_features(test, s)
     issued = pd.to_datetime(test["issued_at"], utc=True)
+    if "temp_c" in test.columns and test["temp_c"].notna().all():
+        temp = test["temp_c"].to_numpy(dtype=float)
+    else:
+        looked_up = _from_features(test, s, "temp_c")
+        temp = None if looked_up is None else np.asarray(looked_up.tolist(), dtype=float)
     return {
         "test": test,
         "h": h,
@@ -126,16 +142,26 @@ def test_context(store: pd.DataFrame, meta: dict, s: Settings) -> dict[str, Any]
         if issued.notna().all() else None,
         "regime": regime,
         "vol24": test["vol24"].to_numpy(dtype=float),
+        "temp_c": temp,
     }
+
+
+def _from_features(test: pd.DataFrame, s: Settings, column: str) -> pd.Series | None:
+    """One feature-table column at the test hours, for stores written before it was stored."""
+    if not s.features_path.is_file() or test["timestamp"].isna().any():
+        return None
+    feats = pd.read_parquet(s.features_path)
+    if column not in feats.columns:
+        return None
+    values = feats.set_index(pd.to_datetime(feats["timestamp"], utc=True))[column]
+    return values.reindex(pd.to_datetime(test["timestamp"], utc=True))
 
 
 def _regimes_from_features(test: pd.DataFrame, s: Settings) -> np.ndarray | None:
     """Stores written before the regime column: join event_flag from the feature table."""
-    if not s.features_path.is_file() or test["timestamp"].isna().any():
+    looked_up = _from_features(test, s, "event_flag")
+    if looked_up is None:
         return None
-    feats = pd.read_parquet(s.features_path, columns=["timestamp", "event_flag"])
-    flags = feats.set_index(pd.to_datetime(feats["timestamp"], utc=True))["event_flag"]
-    looked_up = flags.reindex(pd.to_datetime(test["timestamp"], utc=True))
     return np.array([regime_label(f) for f in looked_up.tolist()], dtype=object)
 
 
@@ -327,6 +353,83 @@ def coverage_by_regime(raws: dict, ctx: dict, idx: np.ndarray, alpha: float) -> 
     return pd.DataFrame(out)
 
 
+def _decile(x: np.ndarray) -> np.ndarray:
+    """0..9, equal-count bins by rank; ties broken by position, so it is deterministic."""
+    r = rankdata(x, method="ordinal") - 1
+    return (r * DECILES // len(x)).astype(int)
+
+
+def difficulty_deciles(notes: dict, ctx: dict) -> dict[str, np.ndarray]:
+    """Decile (0 = easiest, 9 = hardest) of every test hour under each difficulty measure.
+
+    disagreement  the panel spread, ranked within each lead time (spread grows
+                  with lead, so a pooled ranking would mostly sort by lead)
+    volatility    vol24 at the issue time, one value per forecast origin
+    temperature   |temperature - 18 C|, the degree-day base the features use;
+                  independent of every interval method
+    A measure whose input is missing or not finite is left out.
+    """
+    h, lead = ctx["h"], ctx["lead"]
+    spread = np.asarray(notes["cuad"]["spread"], dtype=float)
+    out: dict[str, np.ndarray] = {}
+    dis = np.empty(len(spread), dtype=int)
+    for k in np.unique(lead):
+        m = lead == k
+        dis[m] = _decile(spread[m])
+    out["disagreement"] = dis
+    vol = ctx["vol24"]
+    if np.isfinite(vol).all():
+        out["volatility"] = np.repeat(_decile(vol.reshape(-1, h)[:, 0]), h)
+    temp = ctx.get("temp_c")
+    if temp is not None and np.isfinite(temp).all():
+        out["temperature"] = _decile(np.abs(temp - TEMP_BASE_C))
+    return out
+
+
+def coverage_by_difficulty(raws: dict, notes: dict, ctx: dict, idx: np.ndarray, alpha: float) -> pd.DataFrame:
+    """Coverage on easy vs hard hours: per decile of three difficulty measures.
+
+    Added after the first full evaluation (Nov 2026); the three measures and the
+    "hardest / easiest 20 %" groups were fixed before this table was first
+    computed, and all three are always reported. Rows: one per
+    (difficulty, group, method), group = D1..D10, hardest_20pct, easiest_20pct.
+    ``mae_point`` is the |error| of CUAD's point forecast in that group (are the
+    hours really harder?). ``cuad_minus_picp`` is CUAD's coverage minus the
+    method's on the same hours, with a paired CI from the shared bootstrap.
+    """
+    h = ctx["h"]
+    y = np.asarray(raws["cuad"]["y_true"], dtype=float)
+    err = np.abs(y - np.asarray(raws["cuad"]["point"], dtype=float))
+    methods = [m for m in DIFFICULTY_METHODS if m in raws and "lo" in raws[m]]
+    sc = {m: hourly_scores(raws[m]["y_true"], None, raws[m]["lo"], raws[m]["hi"], alpha=alpha) for m in methods}
+    out = []
+    for name, dec in difficulty_deciles(notes, ctx).items():
+        groups = [(f"D{d + 1}", dec == d) for d in range(DECILES)]
+        groups += [("hardest_20pct", dec >= DECILES - HARD_DECILES), ("easiest_20pct", dec < HARD_DECILES)]
+        for group, mask in groups:
+            n = int(mask.sum())
+            if n == 0:
+                continue
+            for m in methods:
+                c = sc[m]["covered"]
+                row: dict[str, Any] = {
+                    "difficulty": name, "group": group, "method": m, "label": label(m), "n": n,
+                    "picp": float(c[mask].mean()),
+                    "mean_width": float(sc[m]["width"][mask].mean()),
+                    "mae_point": float(err[mask].mean()),
+                }
+                row["picp_lo"], row["picp_hi"] = _ci(_masked_boot(c, mask, h, idx))
+                if m != "cuad":
+                    d = sc["cuad"]["covered"] - c
+                    row["cuad_minus_picp"] = float(d[mask].mean())
+                    row["cuad_minus_lo"], row["cuad_minus_hi"] = _ci(_masked_boot(d, mask, h, idx))
+                out.append(row)
+    cols = ["difficulty", "group", "method", "label", "n", "picp", "picp_lo", "picp_hi", "mean_width",
+            "mae_point", "cuad_minus_picp", "cuad_minus_lo", "cuad_minus_hi"]
+    df = pd.DataFrame(out)
+    return df.reindex(columns=cols)
+
+
 def coverage_rolling(raws: dict, ctx: dict, alpha: float, days: int = ROLLING_DAYS) -> pd.DataFrame:
     """Coverage over the trailing ``days`` calendar days, for every test day.
 
@@ -477,6 +580,7 @@ def _paired_reduction(raws: dict, a: str, b: str, key: str, h: int, idx: np.ndar
 def headline(
     rows: list[dict], details: dict, raws: dict, regime_df: pd.DataFrame, corr: pd.DataFrame,
     cal_mape: dict[str, float], ctx: dict, idx: np.ndarray, s: Settings,
+    difficulty: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     h = ctx["h"]
     by = {r["method"]: r for r in rows}
@@ -528,6 +632,31 @@ def headline(
     out["correlation"] = {
         r["measure"]: _with_ci(r["rho"], r["ci_lo"], r["ci_hi"]) for r in corr.to_dict("records")
     }
+    if difficulty is not None and not difficulty.empty:
+        out["coverage_by_difficulty"] = difficulty_headline(difficulty, 1 - s.alpha)
+    return out
+
+
+def difficulty_headline(difficulty: pd.DataFrame, nominal: float) -> dict[str, Any]:
+    """Per difficulty measure and method: hardest / easiest 20 % coverage, CUAD's paired
+    lead on the hardest 20 %, and the mean |decile coverage - nominal| (0 = equally
+    honest on easy and hard hours)."""
+    out: dict[str, Any] = {}
+    for name, sub in difficulty.groupby("difficulty", sort=False):
+        per: dict[str, Any] = {}
+        for m, g in sub.groupby("method", sort=False):
+            g = g.set_index("group")
+            dec = g.loc[[f"D{d + 1}" for d in range(DECILES) if f"D{d + 1}" in g.index], "picp"]
+            e: dict[str, Any] = {
+                grp: _with_ci(g.loc[grp, "picp"], g.loc[grp, "picp_lo"], g.loc[grp, "picp_hi"])
+                for grp in ("hardest_20pct", "easiest_20pct") if grp in g.index
+            }
+            e["decile_gap"] = _num(np.mean(np.abs(dec.to_numpy() - nominal)))
+            if m != "cuad" and "hardest_20pct" in g.index:
+                r = g.loc["hardest_20pct"]
+                e["cuad_minus_hardest_20pct"] = _with_ci(r["cuad_minus_picp"], r["cuad_minus_lo"], r["cuad_minus_hi"])
+            per[m] = e
+        out[name] = per
     return out
 
 
@@ -568,6 +697,8 @@ def write_report(store: pd.DataFrame, meta: dict, s: Settings, out_dir: Path | s
     else:
         ctx["regime"] = np.full(len(raws["cuad"]["y_true"]), "normal", dtype=object)
     save("coverage_rolling", coverage_rolling(raws, ctx, alpha))
+    difficulty = coverage_by_difficulty(raws, notes, ctx, idx, alpha)
+    save("coverage_by_difficulty", difficulty)
 
     design = store_eval.design_ablation(store, meta, s)
     save("ablation_design", pd.DataFrame(design["results"]))
@@ -575,7 +706,7 @@ def write_report(store: pd.DataFrame, meta: dict, s: Settings, out_dir: Path | s
     save("ablation_conformal", pd.DataFrame(store_eval.conformal_ablation(store, meta, s)["results"]))
     save("cost_latency", cost_latency(store, meta))
 
-    head = headline(rows, details, raws, regime_df, corr, cal_mape, ctx, idx, s)
+    head = headline(rows, details, raws, regime_df, corr, cal_mape, ctx, idx, s, difficulty)
     (out / "headline.json").write_text(json.dumps(head, indent=2, default=_json_default), encoding="utf-8")
     written["headline"] = out / "headline.json"
 
