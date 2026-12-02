@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/cuad/config/settings.py → project root is parents[3]
@@ -42,6 +43,15 @@ class Settings(BaseSettings):
     split_mode: str = Field(default="calendar", validation_alias="PANELCAST_DATA_SPLIT_MODE")
     cal_start: date = Field(default=date(2023, 1, 1), validation_alias="PANELCAST_DATA_CAL_START")
     test_start: date = Field(default=date(2024, 1, 1), validation_alias="PANELCAST_DATA_TEST_START")
+    # Last local day of the test split, inclusive. Unset: the test split runs
+    # to the end of the data (the paper's main run). Hours after it belong to
+    # no split.
+    test_end: date | None = Field(default=None, validation_alias="PANELCAST_DATA_TEST_END")
+    # A named replication fold (e.g. "test2023": calibrate 2022, test 2023).
+    # Gives the fold its own processed data (regime thresholds are fitted on
+    # its own train years) and its own results folder, so it never overwrites
+    # the main run. Raw downloads stay shared. Empty: the main run.
+    fold: str = Field(default="", validation_alias="PANELCAST_FOLD")
     train_frac: float = Field(default=0.7, validation_alias="PANELCAST_DATA_TRAIN_FRAC")
     cal_frac: float = Field(default=0.15, validation_alias="PANELCAST_DATA_CAL_FRAC")
     cache_enabled: bool = Field(default=True, validation_alias="PANELCAST_DATA_CACHE_ENABLED")
@@ -133,9 +143,23 @@ class Settings(BaseSettings):
     def processed_dir(self) -> Path:
         return self.data_dir / "processed"
 
+    @field_validator("test_end", mode="before")
+    @classmethod
+    def _blank_test_end_is_unset(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @field_validator("fold")
+    @classmethod
+    def _fold_is_a_plain_name(cls, v: str) -> str:
+        v = v.strip()
+        if v and not re.fullmatch(r"[A-Za-z0-9_-]+", v):
+            raise ValueError(f"PANELCAST_FOLD must be letters, digits, '_' or '-', got {v!r}")
+        return v
+
     @property
     def region_processed_dir(self) -> Path:
-        return self.processed_dir / self.data_region
+        base = self.processed_dir / self.data_region
+        return base / "folds" / self.fold if self.fold else base
 
     @property
     def features_path(self) -> Path:
@@ -151,7 +175,8 @@ class Settings(BaseSettings):
 
     @property
     def results_dir(self) -> Path:
-        return self.project_root / "results"
+        base = self.project_root / "results"
+        return base / "folds" / self.fold if self.fold else base
 
     @property
     def best_params_path(self) -> Path:
