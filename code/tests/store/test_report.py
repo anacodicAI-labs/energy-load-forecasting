@@ -46,6 +46,7 @@ def test_every_paper_file_is_written(reported):
         "benchmark_main", "coverage_by_horizon", "spread_vs_error", "spread_error_correlation",
         "coverage_by_regime", "coverage_rolling", "panel_test_week", "ablation_design",
         "ablation_agents", "ablation_conformal", "cost_latency", "headline", "report_meta",
+        "coverage_by_difficulty",
     }
     assert expected <= set(written)
     assert all(p.is_file() for p in written.values())
@@ -152,6 +153,7 @@ def test_check_numbers_passes_and_writes_latex(reported, tmp_path):
     assert mod.main(["--results", str(out), "--out", str(tmp_path)]) == 0
     tex = (tmp_path / "numbers.tex").read_text()
     assert "\\newcommand{\\CuadCov}" in tex and "\\newcommand{\\WinklerRedBase}" in tex
+    assert "\\newcommand{\\HardDisCovCuad}" in tex and "\\newcommand{\\HardDisLeadBase}" in tex
     for t in ("table2", "table3", "table4", "table5"):
         body = (tmp_path / f"{t}.tex").read_text()
         assert body.strip() and all(line.endswith("\\\\") for line in body.strip().splitlines())
@@ -180,7 +182,7 @@ def test_figures_are_drawn_from_the_csvs(reported, tmp_path):
     files = make_figures(out, tmp_path)
     names = {p.stem for p in files}
     assert {"fig1_test_week", "fig6_coverage_by_lead", "fig7_spread_vs_error", "fig8_coverage_by_regime",
-            "fig9_rolling_coverage", "fig10_leave_one_out"} == names
+            "fig9_rolling_coverage", "fig10_leave_one_out", "fig11_coverage_by_difficulty"} == names
     assert all(p.stat().st_size > 1000 for p in files)
 
 
@@ -205,3 +207,49 @@ def test_hourly_winkler_is_what_the_rows_average(built):
     sc = hourly_scores(r["y_true"], r["point"], r["lo"], r["hi"], alpha=get_settings().alpha)
     rows, _ = store_eval.evaluate_store(store, meta, get_settings())
     assert sc["winkler"].mean() == pytest.approx(next(x for x in rows if x["method"] == "cuad")["Winkler"])
+
+
+def test_coverage_by_difficulty_partitions_hours_and_pairs_with_cuad(built, reported):
+    _, _, store, meta = built
+    out, _ = reported
+    df = pd.read_csv(out / "coverage_by_difficulty.csv")
+    assert set(df["difficulty"]) == {"disagreement", "volatility", "temperature"}
+    bench = pd.read_csv(out / "benchmark_main.csv").set_index("method")
+    n_test = len(store_eval._split(store, "test"))
+    for (name, m), g in df.groupby(["difficulty", "method"]):
+        g = g.set_index("group")
+        dec = g.loc[[f"D{d}" for d in range(1, 11)]]
+        assert dec["n"].sum() == n_test  # the deciles partition the test hours
+        # equal-count bins: within one row for hour-level ranks; ranks per lead (disagreement)
+        # or per origin (volatility) can differ by one row per lead, i.e. by up to H hours
+        assert dec["n"].max() - dec["n"].min() <= (1 if name == "temperature" else H)
+        assert (dec["picp"] * dec["n"]).sum() / n_test == pytest.approx(bench.loc[m, "PICP"])
+        hard = g.loc[["D9", "D10"]]
+        assert g.loc["hardest_20pct", "picp"] == pytest.approx((hard["picp"] * hard["n"]).sum() / hard["n"].sum())
+        assert g.loc["hardest_20pct", "picp_lo"] <= g.loc["hardest_20pct", "picp"] <= g.loc["hardest_20pct", "picp_hi"]
+    cu = df[df["method"] == "cuad"].set_index(["difficulty", "group"])["picp"]
+    other = df[df["method"] != "cuad"]
+    assert np.allclose(other["cuad_minus_picp"], [cu[(d, g)] for d, g in zip(other["difficulty"], other["group"])] - other["picp"])
+    assert df.loc[df["method"] == "cuad", "cuad_minus_picp"].isna().all()
+
+
+def test_disagreement_deciles_are_ranked_within_each_lead(built):
+    _, _, store, meta = built
+    s = get_settings()
+    raws, notes = store_eval.method_raws(store, meta, s)
+    ctx = report.test_context(store, meta, s)
+    dec = report.difficulty_deciles(notes, ctx)["disagreement"]
+    spread = np.asarray(notes["cuad"]["spread"])
+    for k in np.unique(ctx["lead"]):
+        m = ctx["lead"] == k
+        order = np.argsort(spread[m], kind="stable")
+        assert (np.diff(dec[m][order]) >= 0).all()  # monotone in spread within the lead
+        assert dec[m].min() == 0 and dec[m].max() == 9
+
+
+def test_temperature_joins_from_features_for_old_stores(built):
+    _, _, store, meta = built
+    s = get_settings()
+    with_col = report.test_context(store, meta, s)["temp_c"]
+    without = report.test_context(store.drop(columns=["temp_c"]), meta, s)["temp_c"]
+    assert without is not None and np.allclose(with_col, without)

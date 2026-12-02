@@ -138,6 +138,7 @@ def fetch_iso_ne_load(
     cache_dir = raw_dir / "iso_ne"
     full = _cached_range(cache_dir, start, end)
     if full is not None and not full.empty:
+        report_gaps(full, start, end)
         return full.assign(region=region)
 
     frames: list[pd.DataFrame] = []
@@ -172,6 +173,57 @@ def fetch_iso_ne_load(
         )
     df = pd.concat(frames, ignore_index=True).drop_duplicates("timestamp").sort_values("timestamp")
     df = df.reset_index(drop=True)
+    report_gaps(df, start, end)
     if not all_failures:
         save_cached_csv(df, _cache_file(cache_dir, start, end))
     return df.assign(region=region)
+
+
+def day_coverage(df: pd.DataFrame, start: date, end: date) -> tuple[list[date], list[tuple[date, int, int]]]:
+    """Local days in [start, end] with no load rows, and days with fewer hours than the clock has.
+
+    The API answers HTTP 200 with an empty body for days it does not hold (for
+    hourlysysload, everything before 2019-06-01), so a status check alone
+    cannot see them. Returns (empty_days, [(day, hours_got, hours_expected)]);
+    a DST day expects 23 or 25 hours.
+    """
+    local_day = df["timestamp"].dt.tz_convert(LOCAL_TZ).dt.date if len(df) else pd.Series([], dtype=object)
+    counts = local_day.value_counts().to_dict()
+    empty, partial = [], []
+    day = start
+    while day <= end:
+        got = int(counts.get(day, 0))
+        midnight = pd.Timestamp(day).tz_localize(LOCAL_TZ)
+        expected = int((pd.Timestamp(day + timedelta(days=1)).tz_localize(LOCAL_TZ) - midnight) / pd.Timedelta(hours=1))
+        if got == 0:
+            empty.append(day)
+        elif got < expected:
+            partial.append((day, got, expected))
+        day += timedelta(days=1)
+    return empty, partial
+
+
+def _runs(days: list[date]) -> list[tuple[date, date]]:
+    out: list[tuple[date, date]] = []
+    for d in days:
+        if out and d == out[-1][1] + timedelta(days=1):
+            out[-1] = (out[-1][0], d)
+        else:
+            out.append((d, d))
+    return out
+
+
+def report_gaps(df: pd.DataFrame, start: date, end: date) -> None:
+    """Print one [iso-ne] GAP line if any requested day came back empty or short."""
+    empty, partial = day_coverage(df, start, end)
+    if not empty and not partial:
+        return
+    runs = ", ".join(f"{a}..{b}" if a != b else f"{a}" for a, b in _runs(empty)[:4])
+    more = " ..." if len(_runs(empty)) > 4 else ""
+    short = ", ".join(f"{d} ({g}/{e} h)" for d, g, e in partial[:4]) + (" ..." if len(partial) > 4 else "")
+    print(
+        f"[iso-ne] GAP {start} .. {end}: {len(empty)} day(s) with no data"
+        + (f" ({runs}{more})" if empty else "")
+        + (f"; {len(partial)} short day(s): {short}" if partial else "")
+        + ". Leading/trailing gaps shorten the series; interior gaps are imputed (see splits 'imputed')."
+    )

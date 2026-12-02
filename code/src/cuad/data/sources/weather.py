@@ -64,6 +64,61 @@ def _is_current_schema(df: pd.DataFrame, cache: Path) -> bool:
     )
 
 
+OPEN_METEO_URL = "https://archive-api.open-meteo.com/v1/archive"
+OPEN_METEO_TIMEOUT_S = 180
+OPEN_METEO_RETRY_WAIT_S = (10, 30)  # waits before the 2nd and 3rd attempt
+
+
+def _year_chunks(start: date, end: date) -> list[tuple[date, date]]:
+    chunks, cur = [], start
+    while cur <= end:
+        stop = min(date(cur.year, 12, 31), end)
+        chunks.append((cur, stop))
+        cur = stop + timedelta(days=1)
+    return chunks
+
+
+def _open_meteo_chunk(start: date, end: date, latitude: float, longitude: float) -> pd.DataFrame:
+    """One archive request, retried on a timeout, a dropped connection, HTTP 429 or 5xx."""
+    import time
+
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,shortwave_radiation",
+        "wind_speed_unit": "ms",
+        "timezone": "UTC",
+    }
+    transient = (requests.exceptions.Timeout, requests.exceptions.ConnectionError)
+    for attempt in range(len(OPEN_METEO_RETRY_WAIT_S) + 1):
+        try:
+            resp = requests.get(OPEN_METEO_URL, params=params, timeout=OPEN_METEO_TIMEOUT_S)
+            status = getattr(resp, "status_code", 200)
+            if (status == 429 or status >= 500) and attempt < len(OPEN_METEO_RETRY_WAIT_S):
+                raise requests.exceptions.ConnectionError(f"HTTP {status}")
+            resp.raise_for_status()
+            break
+        except transient as exc:
+            if attempt == len(OPEN_METEO_RETRY_WAIT_S):
+                raise
+            wait = OPEN_METEO_RETRY_WAIT_S[attempt]
+            print(f"[weather] {start}..{end}: {exc.__class__.__name__} ({exc}); retrying in {wait} s", flush=True)
+            time.sleep(wait)
+    hourly = resp.json()["hourly"]
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(hourly["time"], utc=True),
+            "temp_c": hourly["temperature_2m"],
+            "humidity": hourly["relative_humidity_2m"],
+            "wind_ms": hourly["wind_speed_10m"],
+            "precip": hourly["precipitation"],
+            "solar_wm2": hourly["shortwave_radiation"],
+        }
+    )
+
+
 def fetch_open_meteo(
     start: date,
     end: date,
@@ -102,30 +157,12 @@ def fetch_open_meteo(
             # overwriting real observations with synthetic ones.
             stale = cached
 
-    url = "https://archive-api.open-meteo.com/v1/archive"
-    params = {
-        "latitude": latitude,
-        "longitude": longitude,
-        "start_date": start.isoformat(),
-        "end_date": end.isoformat(),
-        "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,shortwave_radiation",
-        "wind_speed_unit": "ms",
-        "timezone": "UTC",
-    }
     try:
-        resp = requests.get(url, params=params, timeout=60)
-        resp.raise_for_status()
-        hourly = resp.json()["hourly"]
-        df = pd.DataFrame(
-            {
-                "timestamp": pd.to_datetime(hourly["time"], utc=True),
-                "temp_c": hourly["temperature_2m"],
-                "humidity": hourly["relative_humidity_2m"],
-                "wind_ms": hourly["wind_speed_10m"],
-                "precip": hourly["precipitation"],
-                "solar_wm2": hourly["shortwave_radiation"],
-            }
-        )
+        # One request per calendar year: a single multi-year request can take
+        # longer than any sensible timeout (a 6-year pull timed out on BU SCC).
+        parts = [_open_meteo_chunk(a, b, latitude, longitude) for a, b in _year_chunks(start, end)]
+        df = pd.concat(parts, ignore_index=True).drop_duplicates("timestamp").sort_values("timestamp")
+        df = df.reset_index(drop=True)
         if cache is not None:
             save_cached_csv(df, cache)
             _write_schema(cache)

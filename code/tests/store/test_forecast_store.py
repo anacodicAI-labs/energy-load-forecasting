@@ -129,3 +129,11 @@ def test_run_evaluation_from_store_never_trains(built, monkeypatch):
     assert {r["method"] for r in payload["rows"]} >= {"cuad", "cuad_pooled", "cuad_aci"}
     assert set(payload["cuad_details"]) == {str(H)}
     assert (get_settings().results_dir / "RESULTS.md").is_file()
+
+
+def test_store_keeps_each_hour_temperature_for_the_report(built):
+    features, _, store, _ = built
+    assert "temp_c" in store.columns and store["temp_c"].notna().all()
+    f = features.set_index(pd.to_datetime(features["timestamp"], utc=True))["temp_c"]
+    looked_up = f.reindex(pd.to_datetime(store["timestamp"], utc=True)).to_numpy()
+    assert np.allclose(store["temp_c"].to_numpy(), looked_up)

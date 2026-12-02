@@ -377,6 +377,7 @@ A baseline that fails (missing package, or every forecast a fallback) is left ou
 | `spread_error_correlation.csv` | RQ1 | Spearman ρ(spread, \|error\|): all hours, within lead, and partial given 24 h volatility; ρ(volatility, \|error\|) for reference |
 | `coverage_by_regime.csv` | Fig 8 | coverage, width, Winkler per regime (normal, holiday, heatwave, cold snap, all stress hours) |
 | `coverage_rolling.csv` | Fig 9 | trailing 30-day coverage on each test day, with the day's regime |
+| `coverage_by_difficulty.csv` | Fig 11 | coverage per decile of three difficulty measures (disagreement within lead, 24 h volatility, \|temperature − 18 °C\|) and on the hardest / easiest 20 % of hours, with CUAD's paired lead over each method. Added after the first full evaluation; the measures and groups were fixed before it was first computed, and all three are always reported |
 | `panel_test_week.csv` | Fig 1 | the 7 test days with the most heatwave hours: actual load, every member, both bands |
 | `ablation_design.csv` | Table 4 | spread measure, floor β, pooled factor (with CIs) |
 | `ablation_agents.csv` | Fig 10 | leave one member out: change in Winkler, coverage, width, MAPE (paired CIs), with its latency |
