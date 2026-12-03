@@ -1,0 +1,91 @@
+macro,value,file,selector
+TestHours,8784,headline.json,n_test_hours
+TestOrigins,366,headline.json,n_test_origins
+NominalCov,90,headline.json,nominal_coverage
+CuadCov,89.2,benchmark_main.csv,"method=cuad, PICP x 100"
+CuadCovLo,87.1,benchmark_main.csv,"method=cuad, PICP x 100 (CI lower)"
+CuadCovHi,91.1,benchmark_main.csv,"method=cuad, PICP x 100 (CI upper)"
+CuadWidth,2561,benchmark_main.csv,"method=cuad, Width_MW"
+CuadWidthLo,2469,benchmark_main.csv,"method=cuad, Width_MW (CI lower)"
+CuadWidthHi,2661,benchmark_main.csv,"method=cuad, Width_MW (CI upper)"
+CuadWinkler,3269,benchmark_main.csv,"method=cuad, Winkler"
+CuadWinklerLo,3035,benchmark_main.csv,"method=cuad, Winkler (CI lower)"
+CuadWinklerHi,3524,benchmark_main.csv,"method=cuad, Winkler (CI upper)"
+BaseCov,87.4,benchmark_main.csv,"method=constant_width_lead, PICP x 100"
+BaseCovLo,84.6,benchmark_main.csv,"method=constant_width_lead, PICP x 100 (CI lower)"
+BaseCovHi,90.0,benchmark_main.csv,"method=constant_width_lead, PICP x 100 (CI upper)"
+BaseWinkler,3259,benchmark_main.csv,"method=constant_width_lead, Winkler"
+BaseWinklerLo,2977,benchmark_main.csv,"method=constant_width_lead, Winkler (CI lower)"
+BaseWinklerHi,3602,benchmark_main.csv,"method=constant_width_lead, Winkler (CI upper)"
+WinklerRedBase,-0.3,headline.json,winkler_reduction_vs_constant_width_lead_pct (paired bootstrap)
+WinklerRedBaseLo,-4.0,headline.json,winkler_reduction_vs_constant_width_lead_pct (paired bootstrap) (CI lower)
+WinklerRedBaseHi,3.3,headline.json,winkler_reduction_vs_constant_width_lead_pct (paired bootstrap) (CI upper)
+WidthRedBase,-10.1,headline.json,width_reduction_vs_constant_width_lead_pct (paired bootstrap)
+WidthRedBaseLo,-14.5,headline.json,width_reduction_vs_constant_width_lead_pct (paired bootstrap) (CI lower)
+WidthRedBaseHi,-6.2,headline.json,width_reduction_vs_constant_width_lead_pct (paired bootstrap) (CI upper)
+WinklerRedVol,-2.8,headline.json,winkler_reduction_vs_volatility_scaled_pct (paired bootstrap)
+WinklerRedVolLo,-5.8,headline.json,winkler_reduction_vs_volatility_scaled_pct (paired bootstrap) (CI lower)
+WinklerRedVolHi,0.4,headline.json,winkler_reduction_vs_volatility_scaled_pct (paired bootstrap) (CI upper)
+WidthRedVol,-9.0,headline.json,width_reduction_vs_volatility_scaled_pct (paired bootstrap)
+WidthRedVolLo,-11.1,headline.json,width_reduction_vs_volatility_scaled_pct (paired bootstrap) (CI lower)
+WidthRedVolHi,-7.1,headline.json,width_reduction_vs_volatility_scaled_pct (paired bootstrap) (CI upper)
+WinklerRedCqr,28.1,headline.json,winkler_reduction_vs_cqr_pct (paired bootstrap)
+WinklerRedCqrLo,23.3,headline.json,winkler_reduction_vs_cqr_pct (paired bootstrap) (CI lower)
+WinklerRedCqrHi,33.2,headline.json,winkler_reduction_vs_cqr_pct (paired bootstrap) (CI upper)
+WidthRedCqr,33.2,headline.json,width_reduction_vs_cqr_pct (paired bootstrap)
+WidthRedCqrLo,31.3,headline.json,width_reduction_vs_cqr_pct (paired bootstrap) (CI lower)
+WidthRedCqrHi,35.0,headline.json,width_reduction_vs_cqr_pct (paired bootstrap) (CI upper)
+WinklerRedPooledBase,20.1,headline.json,winkler_reduction_vs_constant_width_pct (paired bootstrap)
+WinklerRedPooledBaseLo,16.8,headline.json,winkler_reduction_vs_constant_width_pct (paired bootstrap) (CI lower)
+WinklerRedPooledBaseHi,23.5,headline.json,winkler_reduction_vs_constant_width_pct (paired bootstrap) (CI upper)
+WidthRedPooledBase,4.3,headline.json,width_reduction_vs_constant_width_pct (paired bootstrap)
+WidthRedPooledBaseLo,0.5,headline.json,width_reduction_vs_constant_width_pct (paired bootstrap) (CI lower)
+WidthRedPooledBaseHi,7.7,headline.json,width_reduction_vs_constant_width_pct (paired bootstrap) (CI upper)
+StressCovCuad,87.5,coverage_by_regime.csv,"method=cuad, regime=stress, picp x 100"
+StressCovCuadLo,82.3,coverage_by_regime.csv,"method=cuad, regime=stress, picp x 100 (CI lower)"
+StressCovCuadHi,91.3,coverage_by_regime.csv,"method=cuad, regime=stress, picp x 100 (CI upper)"
+StressCovBase,84.1,coverage_by_regime.csv,"method=constant_width_lead, regime=stress, picp x 100"
+StressCovBaseLo,78.0,coverage_by_regime.csv,"method=constant_width_lead, regime=stress, picp x 100 (CI lower)"
+StressCovBaseHi,89.3,coverage_by_regime.csv,"method=constant_width_lead, regime=stress, picp x 100 (CI upper)"
+StressCovCqr,88.6,coverage_by_regime.csv,"method=cqr, regime=stress, picp x 100"
+StressCovCqrLo,83.2,coverage_by_regime.csv,"method=cqr, regime=stress, picp x 100 (CI lower)"
+StressCovCqrHi,93.3,coverage_by_regime.csv,"method=cqr, regime=stress, picp x 100 (CI upper)"
+StressCovVol,86.2,coverage_by_regime.csv,"method=volatility_scaled, regime=stress, picp x 100"
+StressCovVolLo,80.7,coverage_by_regime.csv,"method=volatility_scaled, regime=stress, picp x 100 (CI lower)"
+StressCovVolHi,90.7,coverage_by_regime.csv,"method=volatility_scaled, regime=stress, picp x 100 (CI upper)"
+StressCovAci,88.4,coverage_by_regime.csv,"method=cuad_aci, regime=stress, picp x 100"
+StressCovAciLo,83.3,coverage_by_regime.csv,"method=cuad_aci, regime=stress, picp x 100 (CI lower)"
+StressCovAciHi,92.2,coverage_by_regime.csv,"method=cuad_aci, regime=stress, picp x 100 (CI upper)"
+StressHours,1104,coverage_by_regime.csv,"method=cuad, regime=stress, n"
+HeatwaveHours,216,coverage_by_regime.csv,"method=cuad, regime=heatwave, n"
+ColdSnapHours,120,coverage_by_regime.csv,"method=cuad, regime=cold_snap, n"
+HolidayHours,768,coverage_by_regime.csv,"method=cuad, regime=holiday, n"
+BetaMW,464,headline.json,beta_mw (median calibration spread)
+QhatMin,0.72,coverage_by_horizon.csv,"method=cuad, min q_hat"
+QhatMax,1.96,coverage_by_horizon.csv,"method=cuad, max q_hat"
+QhatPooled,1.24,headline.json,pooled_q_hat
+RhoLead,0.12,spread_error_correlation.csv,measure=spearman_within_lead
+RhoLeadLo,0.08,spread_error_correlation.csv,measure=spearman_within_lead (CI lower)
+RhoLeadHi,0.16,spread_error_correlation.csv,measure=spearman_within_lead (CI upper)
+RhoAll,0.43,spread_error_correlation.csv,measure=spearman_all
+RhoAllLo,0.39,spread_error_correlation.csv,measure=spearman_all (CI lower)
+RhoAllHi,0.48,spread_error_correlation.csv,measure=spearman_all (CI upper)
+RhoPartialVol,0.08,spread_error_correlation.csv,measure=partial_spearman_given_vol24_within_lead
+RhoPartialVolLo,0.04,spread_error_correlation.csv,measure=partial_spearman_given_vol24_within_lead (CI lower)
+RhoPartialVolHi,0.13,spread_error_correlation.csv,measure=partial_spearman_given_vol24_within_lead (CI upper)
+RhoVolLead,0.13,spread_error_correlation.csv,measure=spearman_vol24_within_lead
+RhoVolLeadLo,0.08,spread_error_correlation.csv,measure=spearman_vol24_within_lead (CI lower)
+RhoVolLeadHi,0.19,spread_error_correlation.csv,measure=spearman_vol24_within_lead (CI upper)
+PanelMAPE,5.05,benchmark_main.csv,"method=cuad, MAPE"
+PanelMAPELo,4.71,benchmark_main.csv,"method=cuad, MAPE (CI lower)"
+PanelMAPEHi,5.43,benchmark_main.csv,"method=cuad, MAPE (CI upper)"
+BestSingleName,LightGBM,benchmark_main.csv,lowest calibration_MAPE among *_alone rows
+BestSingleMAPE,5.07,benchmark_main.csv,"method=lightgbm_alone, MAPE"
+BestSingleMAPELo,4.73,benchmark_main.csv,"method=lightgbm_alone, MAPE (CI lower)"
+BestSingleMAPEHi,5.44,benchmark_main.csv,"method=lightgbm_alone, MAPE (CI upper)"
+MapeRedBest,0.3,headline.json,mape_reduction_vs_best_single_pct (paired bootstrap)
+MapeRedBestLo,-2.4,headline.json,mape_reduction_vs_best_single_pct (paired bootstrap) (CI lower)
+MapeRedBestHi,2.8,headline.json,mape_reduction_vs_best_single_pct (paired bootstrap) (CI upper)
+BestSingleDMp,0.783,benchmark_main.csv,"method=lightgbm_alone, DM_p_value"
+BootBlockDays,7,report_meta.json,bootstrap.block_days
+BootN,1000,report_meta.json,bootstrap.n_bootstrap

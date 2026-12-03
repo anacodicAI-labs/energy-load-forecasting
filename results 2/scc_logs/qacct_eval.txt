@@ -1,0 +1,43 @@
+==============================================================
+qname        l40s                
+hostname     scc-512.scc.bu.edu  
+group        llm-plastsurg       
+owner        kms22               
+project      llm-plastsurg       
+department   defaultdepartment   
+jobname      cuad_eval           
+jobnumber    9042692             
+taskid       undefined
+account      sge                 
+priority     0                   
+qsub_time    Mon Nov 30 21:50:18 2026
+start_time   Mon Nov 30 21:56:11 2026
+end_time     Mon Nov 30 22:05:34 2026
+granted_pe   omp16               
+slots        16                  
+failed       0    
+exit_status  0                   
+ru_wallclock 563          
+ru_utime     3082.042     
+ru_stime     35.900       
+ru_maxrss    3106228             
+ru_ixrss     0                   
+ru_ismrss    0                   
+ru_idrss     0                   
+ru_isrss     0                   
+ru_minflt    13798632            
+ru_majflt    17858               
+ru_nswap     0                   
+ru_inblock   4517816             
+ru_oublock   5468296             
+ru_msgsnd    0                   
+ru_msgrcv    0                   
+ru_nsignals  0                   
+ru_nvcsw     239060              
+ru_nivcsw    22182               
+cpu          3117.941     
+mem          26624.151         
+io           18.472            
+iow          0.000             
+maxvmem      53.327G
+arid         undefined
