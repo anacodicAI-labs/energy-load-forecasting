@@ -1,0 +1,68 @@
+{
+  "store": {
+    "version": 1,
+    "horizon": 24,
+    "region": "ISO-NE",
+    "panel": [
+      "ridge",
+      "lightgbm",
+      "xgboost",
+      "lstm",
+      "sarima",
+      "quantile",
+      "foundation_ts"
+    ],
+    "created_at": "2026-12-01T03:02:16.977238+00:00",
+    "git_commit": "7f0c5cdac47bea406bb5273467677346d634f435",
+    "hardware": {
+      "platform": "Linux-4.18.0-553.190.1.el8_10.x86_64-x86_64-with-glibc2.28",
+      "processor": "Intel(R) Xeon(R) Gold 6426Y",
+      "cpu_count": 32,
+      "nslots": "16",
+      "gpu": "NVIDIA L40S"
+    }
+  },
+  "origins": {
+    "origin_hour_local": 0,
+    "spacing_h": 24,
+    "n_calibration": 365,
+    "n_test": 366
+  },
+  "bootstrap": {
+    "scheme": "moving-block bootstrap over forecast origins, percentile intervals",
+    "block_origins": 7,
+    "block_days": 7,
+    "n_bootstrap": 1000,
+    "confidence": 0.95,
+    "seed": 42
+  },
+  "alpha": 0.1,
+  "headline_baseline": "constant_width_lead",
+  "test_week": {
+    "rule": "7 consecutive test origins with the most heatwave hours (earliest on ties)",
+    "first_origin": "2024-07-10 04:00:00+00:00",
+    "heatwave_hours": 120
+  },
+  "rows_skipped": {},
+  "exclusions": {
+    "calibration": {},
+    "test": {}
+  },
+  "baseline_errors": {
+    "prophet": "RuntimeError: Error during optimization! Command '/projectnb/llm-plastsurg/kms-energy-updated/venvs/cuad/lib/python3.10/site-packages/prophet/stan_model/prophet_model.bin random seed=7198 data file=/scratch/9042692.1.l40s/tmpy9wyr6rl/wnwpl3j9.json init=/scratch/9042692.1.l40s/tmpy9wyr6rl/o52q_3kx.json output file=/scratch/9042692.1.l40s/tmpy9wyr6rl/prophet_modelfoqov1il/prophet_model-20261130220433.csv method=optimize algorithm=newton iter=10000' failed: "
+  },
+  "files": {
+    "benchmark_main": "benchmark_main.csv",
+    "coverage_by_horizon": "coverage_by_horizon.csv",
+    "spread_vs_error": "spread_vs_error.csv",
+    "spread_error_correlation": "spread_error_correlation.csv",
+    "coverage_by_regime": "coverage_by_regime.csv",
+    "panel_test_week": "panel_test_week.csv",
+    "coverage_rolling": "coverage_rolling.csv",
+    "ablation_design": "ablation_design.csv",
+    "ablation_agents": "ablation_agents.csv",
+    "ablation_conformal": "ablation_conformal.csv",
+    "cost_latency": "cost_latency.csv",
+    "headline": "headline.json"
+  }
+}

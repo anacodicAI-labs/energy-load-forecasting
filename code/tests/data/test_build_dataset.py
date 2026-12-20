@@ -101,3 +101,36 @@ def test_config_hash_changes_with_the_split(tmp_path, fake_sources):
     _, a = fb.build_dataset(_settings(tmp_path))
     _, b = fb.build_dataset(_settings(tmp_path, test_start=date(2021, 4, 10)))
     assert a["config_hash"] != b["config_hash"]
+
+
+def test_a_fold_builds_into_its_own_folder_and_ends_test_at_test_end(tmp_path, fake_sources):
+    main = _settings(tmp_path)
+    fold = _settings(
+        tmp_path, fold="test_mar",
+        cal_start=date(2021, 2, 1), test_start=date(2021, 3, 1), test_end=date(2021, 3, 31),
+    )
+    _, main_splits = fb.build_dataset(main)
+    _, splits = fb.build_dataset(fold)
+
+    assert fold.features_path == tmp_path / "data" / "processed" / "ISO-NE" / "folds" / "test_mar" / "features.parquet"
+    assert fold.results_dir == tmp_path / "results" / "folds" / "test_mar"
+    assert fold.raw_dir == main.raw_dir  # downloads are shared
+    # The main run's files are untouched by the fold build.
+    assert load_splits(main.splits_path).model_dump() == main_splits
+    assert splits["test"]["start"] == "2021-03-01T05:00:00+00:00"  # EST
+    assert splits["test"]["end"] == "2021-04-01T03:00:00+00:00"  # 23:00 EDT on 31 March
+    assert splits["train"]["end"] < main_splits["train"]["end"]
+    assert splits["config_hash"] != main_splits["config_hash"]
+
+
+def test_fold_name_must_be_a_plain_name(tmp_path):
+    with pytest.raises(ValueError, match="PANELCAST_FOLD"):
+        Settings(project_root=tmp_path, fold="../elsewhere")
+
+
+def test_blank_test_end_means_the_end_of_the_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("PANELCAST_DATA_TEST_END", " ")
+    monkeypatch.delenv("PANELCAST_FOLD", raising=False)
+    s = Settings(project_root=tmp_path)
+    assert s.test_end is None
+    assert s.results_dir == tmp_path / "results"

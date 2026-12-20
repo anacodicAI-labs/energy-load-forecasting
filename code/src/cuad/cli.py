@@ -196,7 +196,9 @@ def main(argv: list[str] | None = None) -> int:
 
         s = get_settings()
         store, meta = load_forecasts(forecasts_dir(s), args.horizon)
-        print(f"Forecast store h={args.horizon}: created {meta.get('created_at')}, commit {meta.get('git_commit')}")
+        dirty = " + uncommitted changes" if meta.get("git_dirty") else ""
+        fold = f", fold {meta['fold']}" if meta.get("fold") else ""
+        print(f"Forecast store h={args.horizon}: created {meta.get('created_at')}, commit {meta.get('git_commit')}{dirty}{fold}")
         written = write_report(store, meta, s)
         for path in written.values():
             print(f"  {path}")

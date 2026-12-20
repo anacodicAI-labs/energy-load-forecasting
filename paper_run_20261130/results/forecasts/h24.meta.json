@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "horizon": 24,
+  "region": "ISO-NE",
+  "panel": [
+    "ridge",
+    "lightgbm",
+    "xgboost",
+    "lstm",
+    "sarima",
+    "quantile",
+    "foundation_ts"
+  ],
+  "fit_seconds": {
+    "ridge": 0.1183966299995518,
+    "lightgbm": 2.3337695980007993,
+    "xgboost": 0.3781597890001649,
+    "lstm": 16.38112870400073,
+    "sarima": 1.9344447329995091,
+    "quantile": 2.1515052470003866,
+    "foundation_ts": 29.363434746000166
+  },
+  "devices": {
+    "ridge": "cpu",
+    "lightgbm": "cpu",
+    "xgboost": "cpu",
+    "lstm": "cpu",
+    "sarima": "cpu",
+    "quantile": "cpu",
+    "foundation_ts": "cuda"
+  },
+  "origins": {
+    "origin_hour_local": 0,
+    "spacing_h": 24,
+    "n_calibration": 365,
+    "n_test": 366
+  },
+  "splits": {
+    "version": "v1",
+    "region": "ISO-NE",
+    "freq": "1H",
+    "train": {
+      "start": "2019-06-08T00:00:00+00:00",
+      "end": "2023-01-01T04:00:00+00:00"
+    },
+    "calibration": {
+      "start": "2023-01-01T05:00:00+00:00",
+      "end": "2024-01-01T04:00:00+00:00"
+    },
+    "test": {
+      "start": "2024-01-01T05:00:00+00:00",
+      "end": "2025-01-01T04:00:00+00:00"
+    },
+    "rule": "calendar_US_Eastern_midnight_no_shuffle",
+    "leakage_audit": "passed",
+    "config_hash": "sha256:b8d4bcd98c14ed7f",
+    "regime_thresholds": {
+      "heatwave_daily_max_c": 32.184999999999995,
+      "cold_snap_daily_min_c": -8.754999999999999
+    }
+  },
+  "feature_cols": [
+    "load_lag_24",
+    "load_lag_48",
+    "load_lag_168",
+    "load_roll_mean_24",
+    "load_roll_std_24",
+    "temp_c",
+    "wind_ms",
+    "humidity",
+    "precip",
+    "solar_wm2",
+    "hour",
+    "dow",
+    "month",
+    "is_holiday",
+    "is_weekend",
+    "load_lag_1",
+    "load_lag_2",
+    "load_lag_6",
+    "load_lag_12",
+    "load_roll_mean_168",
+    "load_roll_max_24",
+    "load_roll_min_24",
+    "hdd",
+    "cdd",
+    "sin_hour",
+    "cos_hour",
+    "sin_dow",
+    "cos_dow",
+    "sin_month",
+    "cos_month",
+    "load_diff_1",
+    "load_diff_24",
+    "temp_x_hour"
+  ],
+  "baselines": [
+    "seasonal_naive",
+    "ets",
+    "nbeats"
+  ],
+  "baseline_errors": {
+    "prophet": "RuntimeError: Error during optimization! Command '/projectnb/llm-plastsurg/kms-energy-updated/venvs/cuad/lib/python3.10/site-packages/prophet/stan_model/prophet_model.bin random seed=7198 data file=/scratch/9042692.1.l40s/tmpy9wyr6rl/wnwpl3j9.json init=/scratch/9042692.1.l40s/tmpy9wyr6rl/o52q_3kx.json output file=/scratch/9042692.1.l40s/tmpy9wyr6rl/prophet_modelfoqov1il/prophet_model-20261130220433.csv method=optimize algorithm=newton iter=10000' failed: "
+  },
+  "settings": {
+    "panel": "ridge,lightgbm,xgboost,lstm,sarima,quantile,foundation_ts",
+    "use_tuned_params": false,
+    "foundation_model": "amazon/chronos-bolt-base",
+    "seed": 42,
+    "eval_origin_hour": "0",
+    "eval_roll_step": 24
+  },
+  "hardware": {
+    "platform": "Linux-4.18.0-553.190.1.el8_10.x86_64-x86_64-with-glibc2.28",
+    "processor": "Intel(R) Xeon(R) Gold 6426Y",
+    "cpu_count": 32,
+    "nslots": "16",
+    "gpu": "NVIDIA L40S"
+  },
+  "git_commit": "7f0c5cdac47bea406bb5273467677346d634f435",
+  "created_at": "2026-12-01T03:02:16.977238+00:00"
+}

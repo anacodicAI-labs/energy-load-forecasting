@@ -11,6 +11,9 @@ One table per horizon, one row per (split, origin, lead):
     vol24        24 h rolling std of load known at issue time (load_roll_std_24 at the origin)
     regime       the hour's operating regime (event_flag: holiday / heatwave /
                  cold_snap, else "normal"); reporting only, no model reads it
+    temp_c       the hour's observed temperature, for the coverage-by-difficulty
+                 report only (older stores lack it; the report joins it from the
+                 feature table)
     pred__<m>    panel member m's forecast (what it returned, fallbacks included;
                  NaN if it raised)
     status__<m>  "" if usable, else "error" / "stub" / "fallback"
@@ -100,6 +103,25 @@ def _git_commit() -> str | None:
         return None
 
 
+def _git_dirty() -> bool | None:
+    """True when tracked files under code/ differ from the commit ``_git_commit`` names.
+
+    Then that commit alone does not reproduce the store. Changes outside code/
+    (other projects in the repo) are ignored. None when git is unavailable.
+    """
+    code_root = Path(__file__).resolve().parents[3]
+    try:
+        out = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no", "--", str(code_root)],
+            capture_output=True, text=True, timeout=10, cwd=code_root,
+        )
+        if out.returncode != 0:
+            return None
+        return bool(out.stdout.strip())
+    except Exception:
+        return None
+
+
 def regime_label(flag: Any) -> str:
     """event_flag -> regime name; missing means a normal hour."""
     if flag is None or (isinstance(flag, float) and math.isnan(flag)) or flag is pd.NA:
@@ -134,6 +156,7 @@ def _panel_block(
         ts = list(pd.to_datetime(window["timestamp"], utc=True)) if has_ts else [pd.NaT] * horizon
         vol = float(target_df["load_roll_std_24"].iloc[o]) if "load_roll_std_24" in target_df.columns else math.nan
         flags = window["event_flag"].tolist() if "event_flag" in window.columns else [None] * horizon
+        temps = window["temp_c"].astype(float).tolist() if "temp_c" in window.columns else [math.nan] * horizon
         block = [
             {
                 "split": split,
@@ -144,6 +167,7 @@ def _panel_block(
                 "y_true": float(window["load_mw"].iloc[k]),
                 "vol24": vol,
                 "regime": regime_label(flags[k]),
+                "temp_c": temps[k],
             }
             for k in range(horizon)
         ]
@@ -263,6 +287,8 @@ def generate_forecasts(
         },
         "hardware": hardware_summary(),
         "git_commit": _git_commit(),
+        "git_dirty": _git_dirty(),
+        "fold": s.fold or None,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     if save_dir is not None:

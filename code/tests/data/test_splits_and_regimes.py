@@ -34,6 +34,24 @@ def test_calendar_split_cuts_at_local_midnight():
     assert sum(sizes) == len(f)
 
 
+def test_calendar_split_test_end_closes_the_test_split_at_local_midnight():
+    f = _hourly("2022-01-01", 12)
+    spec = make_calendar_splits(
+        f, date(2022, 1, 5), date(2022, 1, 8), "ISO-NE", "sha256:test", test_end=date(2022, 1, 10)
+    )
+    assert spec.test.end == "2022-01-11T04:00:00+00:00"  # 23:00 EST on 10 January
+    sizes = [len(slice_by_split(f, spec, n)) for n in ("train", "calibration", "test")]
+    assert sizes == [4 * 24, 3 * 24, 3 * 24]  # the last two days are in no split
+
+
+def test_calendar_split_rejects_test_end_before_test_start():
+    f = _hourly("2022-01-01", 10)
+    with pytest.raises(ValueError, match="test_end"):
+        make_calendar_splits(
+            f, date(2022, 1, 5), date(2022, 1, 8), "ISO-NE", "sha256:test", test_end=date(2022, 1, 7)
+        )
+
+
 def test_calendar_split_boundary_follows_daylight_saving():
     f = _hourly("2022-06-25", 10)
     spec = make_calendar_splits(f, date(2022, 6, 28), date(2022, 7, 1), "ISO-NE", "sha256:test")

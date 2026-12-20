@@ -129,3 +129,31 @@ def test_run_evaluation_from_store_never_trains(built, monkeypatch):
     assert {r["method"] for r in payload["rows"]} >= {"cuad", "cuad_pooled", "cuad_aci"}
     assert set(payload["cuad_details"]) == {str(H)}
     assert (get_settings().results_dir / "RESULTS.md").is_file()
+
+
+def test_store_keeps_each_hour_temperature_for_the_report(built):
+    features, _, store, _ = built
+    assert "temp_c" in store.columns and store["temp_c"].notna().all()
+    f = features.set_index(pd.to_datetime(features["timestamp"], utc=True))["temp_c"]
+    looked_up = f.reindex(pd.to_datetime(store["timestamp"], utc=True)).to_numpy()
+    assert np.allclose(store["temp_c"].to_numpy(), looked_up)
+
+
+def test_store_records_whether_the_code_was_committed(built, monkeypatch):
+    from cuad.eval import forecast_store
+
+    _, _, _, meta = built
+    assert {"git_commit", "git_dirty", "fold"} <= set(meta)
+    assert meta["git_dirty"] in (True, False, None)
+    assert meta["fold"] is None  # the main run
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return type("Done", (), {"returncode": 0, "stdout": " M code/src/cuad/eval/report.py\n"})()
+
+    monkeypatch.setattr(forecast_store.subprocess, "run", fake_run)
+    assert forecast_store._git_dirty() is True
+    assert calls[0][:4] == ["git", "status", "--porcelain", "--untracked-files=no"]
+    assert calls[0][-1].endswith("code")  # only changes under code/ count

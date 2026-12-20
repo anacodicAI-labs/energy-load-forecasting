@@ -1,0 +1,5 @@
+measure,rho,ci_lo,ci_hi,n_hours,description
+spearman_all,0.4318731533190979,0.3918923719277872,0.4784314576631621,8784,"rho(panel spread, |error|) over all test hours"
+spearman_within_lead,0.12081478508095349,0.07697046994980773,0.16138323232962884,8784,"rho(panel spread, |error|) within each lead time, averaged over leads"
+partial_spearman_given_vol24_within_lead,0.0825444882975168,0.03803656150147975,0.12638212896438608,8784,"partial rho(panel spread, |error|) given 24 h load volatility, within each lead, averaged"
+spearman_vol24_within_lead,0.1333867217051318,0.07742875360074747,0.18984675712411764,8784,"rho(24 h load volatility, |error|) within each lead, averaged (reference)"

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 import pytest
@@ -115,3 +115,38 @@ def test_year_with_a_failed_day_is_returned_but_not_cached(tmp_path, fake_api, c
 def test_missing_credentials_raise_only_when_a_fetch_is_needed(tmp_path, fake_api):
     with pytest.raises(RuntimeError, match="credentials missing"):
         iso_ne.fetch_iso_ne_load(date(2021, 1, 1), date(2021, 1, 2), raw_dir=tmp_path)
+
+
+def test_empty_days_are_reported_as_a_gap_not_a_failure(tmp_path, fake_api, monkeypatch, capsys):
+    """HTTP 200 with no rows (the API's answer for days before 2019-06) is a gap, not a success."""
+    real_get = _FakeSession.get
+
+    def get(self, url, **kwargs):
+        if url.endswith("20201230"):
+            _FakeSession.calls.append("20201230")
+            return _Resp(200, {"HourlySystemLoads": {}})
+        return real_get(self, url, **kwargs)
+
+    monkeypatch.setattr(_FakeSession, "get", get)
+    df = _fetch(tmp_path, date(2020, 12, 30), date(2021, 1, 1))
+    out = capsys.readouterr().out
+    assert len(df) == 2 * 24
+    assert "[iso-ne] GAP" in out and "2020-12-30" in out
+    assert "WARNING" not in out  # nothing failed: the day is simply empty
+
+
+def _local_day_hours(d: date) -> list[pd.Timestamp]:
+    a = pd.Timestamp(d).tz_localize(LOCAL_TZ)
+    b = pd.Timestamp(d + timedelta(days=1)).tz_localize(LOCAL_TZ)
+    return list(pd.date_range(a, b, freq="h", inclusive="left").tz_convert("UTC"))
+
+
+def test_day_coverage_knows_dst_and_flags_short_and_empty_days():
+    # 2021-03-14 springs forward (23 h) and is complete; 2021-03-15 has 20 of 24 h; 03-13 is missing
+    ts = _local_day_hours(date(2021, 3, 14)) + _local_day_hours(date(2021, 3, 15))[:20]
+    empty, partial = iso_ne.day_coverage(pd.DataFrame({"timestamp": pd.DatetimeIndex(ts)}), date(2021, 3, 13), date(2021, 3, 15))
+    assert empty == [date(2021, 3, 13)]
+    assert partial == [(date(2021, 3, 15), 20, 24)]
+    # 2021-11-07 falls back (25 h): complete, so nothing to report
+    fall = pd.DataFrame({"timestamp": pd.DatetimeIndex(_local_day_hours(date(2021, 11, 7)))})
+    assert len(fall) == 25 and iso_ne.day_coverage(fall, date(2021, 11, 7), date(2021, 11, 7)) == ([], [])

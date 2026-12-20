@@ -203,13 +203,13 @@ All agents implement a common [`BaseAgent`](src/cuad/agents/base.py) interface w
 | LSTM | `lstm` | Univariate sequence model with 168 h lookback; requires `torch` |
 | SARIMA | `sarima` | Univariate seasonal ARIMA via statsmodels |
 | Quantile | `quantile` | LightGBM with a quantile loss (median + 5 % / 95 %) |
-| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model (`chronos-t5-tiny`), univariate |
+| Foundation TS | `foundation_ts` | [Amazon Chronos](https://github.com/amazon-science/chronos-forecasting) zero-shot foundation model (`chronos-bolt-base`), univariate |
 
 An agent whose backend is missing does not silently become something else in the panel. Its output is flagged `meta.stub` (Chronos placeholder), `meta.fallback` (SARIMA/LSTM seasonal naive, XGBoost→LightGBM) or `meta.error`, and every flagged output is **excluded** from the point forecast and the disagreement for that origin (`uncertainty.aggregate.degraded_reason`). At least two usable forecasts are required. The benchmark records how often each member was excluded (`exclusions` in the CUAD result), and it stops if a member is unusable at every calibration origin.
 
 Default panel (the paper's seven): `ridge, lightgbm, xgboost, lstm, sarima, quantile, foundation_ts`. Configure via `PANELCAST_AGENTS_PANEL=ridge,lightgbm,xgboost` or similar.
 
-Chronos is `amazon/chronos-t5-tiny` by default (`PANELCAST_AGENTS_FOUNDATION_MODEL`; any T5 or Bolt checkpoint `BaseChronosPipeline` loads), run on the GPU when there is one (`PANELCAST_AGENTS_FOUNDATION_DEVICE=auto`), with 512 h of load history. The weights download from Hugging Face on first use; on a cluster whose compute nodes are offline, load the model once on a login node with `HF_HOME` pointing at project storage, then set `HF_HUB_OFFLINE=1` in jobs. If Chronos cannot load, the stub records why in `meta.reason`.
+Chronos is `amazon/chronos-bolt-base` by default (the paper's checkpoint) (`PANELCAST_AGENTS_FOUNDATION_MODEL`; any T5 or Bolt checkpoint `BaseChronosPipeline` loads), run on the GPU when there is one (`PANELCAST_AGENTS_FOUNDATION_DEVICE=auto`), with 512 h of load history. The weights download from Hugging Face on first use; on a cluster whose compute nodes are offline, load the model once on a login node with `HF_HOME` pointing at project storage, then set `HF_HUB_OFFLINE=1` in jobs. If Chronos cannot load, the stub records why in `meta.reason`.
 
 ---
 
@@ -230,6 +230,18 @@ Features are built in [`feature_builder.py`](src/cuad/data/feature_builder.py) f
 | **Regime label** (`event_flag`, reporting only) | `holiday` (federal holiday ± 1 day), `heatwave` (daily max ≥ train-split 95th pct, 2+ days), `cold_snap` (daily min ≤ train-split 5th pct, 2+ days), otherwise normal |
 
 Study period: **2019-01-01 → 2024-12-31** (`PANELCAST_DATA_START` / `_END`). Data splits are strictly temporal (no shuffling). The default `PANELCAST_DATA_SPLIT_MODE=calendar` cuts at US/Eastern midnight: **train 2019–2022, calibrate 2023, test 2024** (`PANELCAST_DATA_CAL_START` / `_TEST_START`). `split_mode=fraction` restores the 70 / 15 / 15 row split (`PANELCAST_DATA_TRAIN_FRAC` / `_CAL_FRAC`), which a short `--days` build needs. The regime thresholds are fitted on the train split only and saved in `splits.json` as `regime_thresholds`.
+
+ISO-NE's web service returns no hourly load before 2019-06-01 (an empty response, not an error; `build-data` prints it as a `GAP` line), so in practice the train split starts on 2019-06-08, once the 168 h lag is available.
+
+**Replication fold.** `PANELCAST_FOLD=<name>` runs the same method on other years without touching the main run: the fold gets its own `data/processed/<region>/folds/<name>/` (features, splits, and regime thresholds refitted on its own train years) and its own `results/folds/<name>/`, while the raw downloads are shared. `PANELCAST_DATA_TEST_END` ends the test split on a given local day. The paper's second fold calibrates on 2022 and tests on 2023, with nothing about the method changed:
+
+```bash
+export PANELCAST_FOLD=test2023 PANELCAST_DATA_CAL_START=2022-01-01 \
+       PANELCAST_DATA_TEST_START=2023-01-01 PANELCAST_DATA_TEST_END=2023-12-31
+python main.py build-data && python main.py eval && python main.py report
+```
+
+2023 was the calibration year of the main run, so this fold's test year is not untouched in the way 2024 is; it checks that the results replicate, it is not a second held-out test.
 
 ISO-NE load is downloaded one calendar year at a time and each year is cached (`data/raw/iso_ne/load_<first>_<last>.csv`), so an interrupted pull resumes and an older cache file that covers a year is reused. A year with any failed day is not cached, so the next run retries it.
 
@@ -377,13 +389,14 @@ A baseline that fails (missing package, or every forecast a fallback) is left ou
 | `spread_error_correlation.csv` | RQ1 | Spearman ρ(spread, \|error\|): all hours, within lead, and partial given 24 h volatility; ρ(volatility, \|error\|) for reference |
 | `coverage_by_regime.csv` | Fig 8 | coverage, width, Winkler per regime (normal, holiday, heatwave, cold snap, all stress hours) |
 | `coverage_rolling.csv` | Fig 9 | trailing 30-day coverage on each test day, with the day's regime |
+| `coverage_by_difficulty.csv` | Fig 11 | coverage per decile of three difficulty measures (disagreement within lead, 24 h volatility, \|temperature − 18 °C\|) and on the hardest / easiest 20 % of hours, with CUAD's paired lead over each method. Added after the first full evaluation; the measures and groups were fixed before it was first computed, and all three are always reported |
 | `panel_test_week.csv` | Fig 1 | the 7 test days with the most heatwave hours: actual load, every member, both bands |
 | `ablation_design.csv` | Table 4 | spread measure, floor β, pooled factor (with CIs) |
 | `ablation_agents.csv` | Fig 10 | leave one member out: change in Winkler, coverage, width, MAPE (paired CIs), with its latency |
 | `ablation_conformal.csv` | — | calibration modes on the same forecasts |
 | `cost_latency.csv` | Table 5 | per member: training seconds, ms per forecast origin, device and hardware |
 | `headline.json` | abstract | the quoted numbers, including CUAD's Winkler and width reduction against each baseline (paired CIs) and stress-regime coverage |
-| `report_meta.json` | — | store provenance (commit, hardware, date), bootstrap scheme, how the test week was chosen |
+| `report_meta.json` | — | store provenance (commit, whether the code had uncommitted changes, fold, hardware, date), bootstrap scheme, how the test week was chosen |
 
 Two choices are fixed in code before any result is seen: Table 2's "best single member" is the one with the lowest **calibration-year** MAPE, and the headline compares CUAD with the **per-lead** constant-width interval (`constant_width_lead`), so the comparison isolates scaling by disagreement from per-lead calibration.
 
@@ -438,10 +451,12 @@ Copy `.env.example` to `.env` and fill in credentials. Everything except the cre
 | `PANELCAST_DATA_START` / `PANELCAST_DATA_END` | `2019-01-01` / `2024-12-31` | Study period build-data pulls |
 | `PANELCAST_DATA_SPLIT_MODE` | `calendar` | `calendar` (local-midnight boundaries) or `fraction` (row fractions) |
 | `PANELCAST_DATA_CAL_START` / `PANELCAST_DATA_TEST_START` | `2023-01-01` / `2024-01-01` | Calendar-split boundaries (US/Eastern midnight) |
+| `PANELCAST_DATA_TEST_END` | unset | Last local day of the test split (unset: end of the data) |
+| `PANELCAST_FOLD` | unset | Replication-fold name: separate processed data and `results/folds/<name>/` |
 | `PANELCAST_DATA_TRAIN_FRAC` | `0.7` | Train fraction (`split_mode=fraction`) |
 | `PANELCAST_DATA_CAL_FRAC` | `0.15` | Calibration fraction (`split_mode=fraction`) |
 | `PANELCAST_AGENTS_PANEL` | `ridge,lightgbm,xgboost,lstm,sarima,quantile,foundation_ts` | Active agents |
-| `PANELCAST_AGENTS_FOUNDATION_MODEL` | `amazon/chronos-t5-tiny` | Chronos checkpoint (T5 or Bolt) |
+| `PANELCAST_AGENTS_FOUNDATION_MODEL` | `amazon/chronos-bolt-base` | Chronos checkpoint (T5 or Bolt) |
 | `PANELCAST_AGENTS_FOUNDATION_DEVICE` | `auto` | `auto` (cuda if available) / `cpu` / `cuda` |
 | `PANELCAST_AGENTS_USE_TUNED_PARAMS` | `false` | Load params from `results/best_params.json` |
 | `PANELCAST_AGENTS_LSTM_LOOKBACK` | `168` | LSTM history window (hours) |
