@@ -44,26 +44,36 @@ def make_calendar_splits(
     region: str,
     config_hash: str,
     *,
+    test_end: date | None = None,
     tz: str = LOCAL_TZ,
 ) -> SplitSpec:
     """Split on local-midnight boundaries: train | calibration | test.
 
     Train is every hour before ``cal_start``, calibration runs from
-    ``cal_start`` up to ``test_start``, and test is ``test_start`` onwards.
-    Boundaries are midnight in ``tz`` (US/Eastern), so "the 2024 test year"
-    means the New England calendar year, not the UTC one (which would start at
-    19:00 local on 31 December). Raises if any split comes out empty, which is
-    what a short ``--days`` build does to the default boundaries.
+    ``cal_start`` up to ``test_start``, and test is ``test_start`` onwards,
+    through the last hour of local day ``test_end`` when it is given (hours
+    after it are in no split; a replication fold uses this to test on an
+    earlier year). Boundaries are midnight in ``tz`` (US/Eastern), so "the 2024
+    test year" means the New England calendar year, not the UTC one (which
+    would start at 19:00 local on 31 December). Raises if any split comes out
+    empty, which is what a short ``--days`` build does to the default
+    boundaries.
     """
     if cal_start >= test_start:
         raise ValueError(f"cal_start ({cal_start}) must be before test_start ({test_start})")
+    if test_end is not None and test_end < test_start:
+        raise ValueError(f"test_end ({test_end}) must not be before test_start ({test_start})")
     ts = pd.to_datetime(features["timestamp"], utc=True)
     b_cal = pd.Timestamp(cal_start).tz_localize(tz).tz_convert("UTC")
     b_test = pd.Timestamp(test_start).tz_localize(tz).tz_convert("UTC")
+    in_test = ts >= b_test
+    if test_end is not None:
+        b_after = (pd.Timestamp(test_end) + pd.Timedelta(days=1)).tz_localize(tz).tz_convert("UTC")
+        in_test &= ts < b_after
     masks = {
         "train": ts < b_cal,
         "calibration": (ts >= b_cal) & (ts < b_test),
-        "test": ts >= b_test,
+        "test": in_test,
     }
     for name, mask in masks.items():
         if not mask.any():

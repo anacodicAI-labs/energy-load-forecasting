@@ -186,8 +186,11 @@ def build_dataset(
     }
     if mode == "calendar":
         cfg_payload.update(cal_start=s.cal_start, test_start=s.test_start)
+        if s.test_end is not None:  # only when set, so the main run's hash is unchanged
+            cfg_payload.update(test_end=s.test_end)
         splits = make_calendar_splits(
-            features, s.cal_start, s.test_start, s.data_region, config_hash(cfg_payload)
+            features, s.cal_start, s.test_start, s.data_region, config_hash(cfg_payload),
+            test_end=s.test_end,
         )
     elif mode == "fraction":
         cfg_payload.update(train_frac=cfg.train_frac, cal_frac=cfg.cal_frac)

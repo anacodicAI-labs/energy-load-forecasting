@@ -271,3 +271,41 @@ def test_synthetic_wind_is_ms_scale():
     assert (w >= 0).all()
     assert 2.0 < w.mean() < 9.0      # plausible mean surface wind in m/s
     assert w.max() < 30.0            # a 30 m/s hourly mean would be a hurricane
+
+
+def test_multi_year_range_is_one_request_per_calendar_year(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_get(url, params=None, **kwargs):
+        seen.append((params["start_date"], params["end_date"]))
+        return _FakeResp(_payload())
+
+    monkeypatch.setattr(weather_mod.requests, "get", fake_get)
+    fetch_open_meteo(date(2022, 12, 30), date(2024, 1, 2), raw_dir=tmp_path)
+    assert seen == [("2022-12-30", "2022-12-31"), ("2023-01-01", "2023-12-31"), ("2024-01-01", "2024-01-02")]
+    assert (tmp_path / "weather" / "open_boston_2022-12-30_2024-01-02.csv").is_file()  # one cache file, as before
+
+
+def test_a_timeout_is_retried_then_succeeds(tmp_path, monkeypatch):
+    calls = {"n": 0}
+
+    def flaky(url, params=None, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise weather_mod.requests.exceptions.ReadTimeout("slow archive")
+        return _FakeResp(_payload())
+
+    monkeypatch.setattr(weather_mod.requests, "get", flaky)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    df = _fetch(tmp_path, use_synthetic_if_missing=False)
+    assert calls["n"] == 2 and len(df) == 3
+
+
+def test_a_persistent_timeout_still_fails_loudly(tmp_path, monkeypatch):
+    def slow(url, params=None, **kwargs):
+        raise weather_mod.requests.exceptions.ReadTimeout("slow archive")
+
+    monkeypatch.setattr(weather_mod.requests, "get", slow)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with pytest.raises(weather_mod.requests.exceptions.ReadTimeout):
+        _fetch(tmp_path, use_synthetic_if_missing=False)
