@@ -9,6 +9,8 @@ __pycache__/
 # Artifacts
 runs/
 saved_models/
+# PyTorch Lightning training logs (the N-BEATS baseline writes them to the cwd)
+lightning_logs/
 # ...except the hand-written run used as a test fixture (test_cost_table)
 !code/tests/eval/fixtures/runs/
 

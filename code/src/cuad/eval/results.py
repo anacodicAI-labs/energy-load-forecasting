@@ -92,7 +92,7 @@ def render_latex_table(rows: list[dict]) -> str:
 
 def write_results(rows: list[dict], *, out_dir: Path | None = None) -> tuple[Path, Path]:
     s = get_settings()
-    out_dir = out_dir or (s.project_root / "results")
+    out_dir = out_dir or s.results_dir  # a fold writes into results/folds/<name>/
     out_dir.mkdir(parents=True, exist_ok=True)
     md_path = out_dir / "RESULTS.md"
     tex_path = out_dir / "RESULTS.tex"
