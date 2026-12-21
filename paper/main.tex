@@ -1,0 +1,591 @@
+%=================================================================
+%=================================================================
+\documentclass[energies,article,submit,pdftex,moreauthors]{Definitions/mdpi}
+
+%=================================================================
+\firstpage{1}
+\makeatletter
+\setcounter{page}{\@firstpage}
+\makeatother
+\pubvolume{1}
+\issuenum{1}
+\articlenumber{0}
+\pubyear{2027}
+\copyrightyear{2027}
+\datereceived{ }
+\daterevised{ }
+\dateaccepted{ }
+\datepublished{ }
+\hreflink{https://doi.org/}
+
+\usepackage{tikz}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{amsmath}
+\renewcommand{\highlighting}[1]{\textcolor{blue}{#1}}
+\usetikzlibrary{shapes,arrows,positioning,calc,decorations.pathreplacing,backgrounds,fit,matrix}
+
+\setlength{\emergencystretch}{1.5em}
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\tbd}{\textcolor{red}{\textbf{??}}}
+
+% Every result number in the text is a macro written by code/scripts/check_numbers.py
+% from the committed result files (Appendix A). Main run: test year 2024.
+% Replication run (Section 4.10): test year 2023, same macro names prefixed "Rep".
+\input{generated/numbers.tex}
+\input{generated/rep2023/numbers.tex}
+% value with its 95% bootstrap interval: \pci = percent, \nci = plain number
+\newcommand{\pci}[3]{$#1\%$~[$#2$,~$#3$]}
+\newcommand{\nci}[3]{$#1$~[$#2$,~$#3$]}
+% table bodies: TeX's primitive \input, which (unlike LaTeX's) is expandable inside a tabular
+\makeatletter\newcommand{\tablebody}[1]{\@@input #1 }\makeatother
+
+%=================================================================
+\Title{Can Multi-Agent Disagreement Tell Grid Operators When to Trust a Load Forecast? CUAD: Calibrated Uncertainty for Short-Term Load Forecasting in Smart Grids}
+\TitleCitation{CUAD: Calibrated Uncertainty for Short-Term Load Forecasting}
+
+\Author{
+Kavach Shah$^{1}$,
+Rashanjot Kaur$^{2}$,
+Allan Yu$^{3,4}$,
+Rajan Saha$^{4,5}$,
+Jayant Velichety$^{6}$ and
+Eugene Pinsky$^{2,*}$}
+
+\AuthorNames{Kavach Shah, Rashanjot Kaur, Allan Yu, Rajan Saha, Jayant Velichety and Eugene Pinsky}
+
+\address{%
+$^{1}$ \quad Boston University, Boston, MA 02215, USA \todo{department}\\
+$^{2}$ \quad MET Department of Computer Science, Boston University, Boston, MA 02215, USA\\
+$^{3}$ \quad Fairview High School, Boulder, CO 80305, USA \todo{confirm ZIP}\\
+$^{4}$ \quad RISE Program, Boston University, Boston, MA 02215, USA\\
+$^{5}$ \quad Conestoga High School, Berwyn, PA 19312, USA \todo{confirm ZIP}\\
+$^{6}$ \quad \todo{affiliation}}
+\corres{Correspondence: epinsky@bu.edu}
+
+\abstract{\todo{The abstract, the contributions list and the conclusion are rewritten once the authors agree the paper's main claim. The text below predates the results, and several of its claims are not supported by them; see Sections~\ref{sec:res-main}, \ref{sec:res-difficulty} and~\ref{sec:res-replication}.} Grid operators schedule reserves against a range of possible demand, not a single number, yet most short-term load forecasters report a point estimate with no reliable statement of how far to trust it. A single model also looks equally confident on a calm night and during a heatwave, which is exactly when it is most likely to be wrong. We present CUAD (Calibrated Uncertainty from Agent Disagreement), a forecaster in which seven structurally different models (linear, gradient-boosted, recurrent, statistical, quantile and a pretrained time-series foundation model) forecast hourly system load independently. Their disagreement serves as an hour-by-hour uncertainty signal, and conformal calibration, fitted separately for every lead time, converts that signal into prediction intervals whose stated coverage holds across the 24-hour horizon. On six years of hourly ISO New England load, evaluated over a full held-out test year, the 90\% intervals achieve \tbd\% coverage (target 90\%) with a Winkler score \tbd\% lower than a constant-width conformal interval at equal coverage, and coverage during heatwaves, cold snaps and holidays of \tbd\%, against \tbd\% for the constant-width baseline. The intervals widen when, and only when, the models disagree, which gives operators a range that is tight on easy hours and honest on hard ones. Code, processed data and every reported number are released openly.}
+
+\keyword{short-term load forecasting; probabilistic forecasting; prediction intervals; conformal prediction; uncertainty quantification; forecast combination; ensemble disagreement; time-series foundation models; smart grids; ISO New England}
+
+\begin{document}
+
+%=================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Electricity has to be produced at the moment it is used, so a grid operator's day begins with a forecast of demand for every hour ahead. That forecast decides which plants are committed, how much reserve is held back, and how much flexibility is bought from storage and from customers~\cite{hong2016plf}. Increasingly it also decides when flexible loads such as heat pumps and electric-vehicle charging are scheduled to run, for cost or for carbon~\cite{saha2026carbonaware}. Operators do not act on the forecast alone: they act on the forecast \emph{and on how much they believe it}. Holding too little reserve risks shortfalls; holding too much wastes money and, on most grids, raises emissions. What an operator needs is therefore not one number per hour but a \emph{range} for each hour, together with a guarantee that the range means what it says: a ``90\% interval'' should contain the actual load in about 90\% of hours.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig1_test_week.pdf}
+\caption{The test week of \WeekStart{} to \WeekEnd{} in ISO New England: the seven consecutive daily forecasts with the most heatwave hours (\WeekHeatwaveHours{} of 168), a rule fixed before the results were seen. Black: actual hourly load. Blue line: the panel mean (CUAD's point forecast). Grey lines: the seven model forecasts. Blue band: the CUAD 90\% interval. Orange band: the per-lead-time constant-width 90\% interval. Circles: the \WeekInsideCuadOnly{} hours in which the actual load falls outside the constant-width interval but inside the CUAD interval; the reverse happens in \WeekInsideConstOnly{} hours.}
+\label{fig:motivating}
+\end{figure}
+
+Most forecasters, including the large majority of those based on machine learning, report only a point estimate. Where an interval is produced, it typically comes from the internal error model of a single forecaster, and a single forecaster has no way of signalling that today is unusual: its interval on a mild spring night looks much like its interval on the hottest afternoon of the summer. A long line of forecasting research shows that combining several forecasters improves the point forecast~\cite{wang2023combinations}. Combining them also yields a second, often neglected quantity: \emph{how much the forecasters disagree}. When models built on different principles agree, the hour is well understood; when they disagree, it is not (Figure~\ref{fig:concept}). Disagreement among independently trained models is an established signal of uncertainty in machine learning~\cite{lakshminarayanan2017deepensembles}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig2_concept.pdf}
+\caption{The idea of the paper in one picture (schematic, not data). On a calm night the seven model forecasts for the same hour cluster together, and the calibrated CUAD interval is narrow. On a heatwave afternoon they scatter, and the interval widens. A constant-width interval (grey) is identical in both cases: it is wider than needed on the calm night and misses the actual load on the heatwave afternoon.}
+\label{fig:concept}
+\end{figure}
+
+Disagreement on its own, however, is only a heuristic. Seven models that spread over 600~MW say that the hour is hard; they do not say whether the right interval is $\pm 600$~MW or $\pm 1500$~MW. Conformal prediction closes this gap~\cite{vovk2005alrw,angelopoulos2021gentle}: given any score that ranks hours from easy to hard, it chooses a single scale factor from past forecast errors so that the resulting intervals have a guaranteed coverage rate, without assuming that any of the models is correct. This paper combines the two ideas for hourly load and addresses the two practical obstacles that arise when doing so for a 24-hour forecast: forecast difficulty differs from one hour ahead to the next, and load data are a time series rather than a set of independent observations.
+
+\subsection{Research Questions}
+\begin{itemize}
+  \item \textbf{RQ1.} Does the disagreement among heterogeneous forecasters carry information about the size of the forecast error, hour by hour?
+  \item \textbf{RQ2.} Once conformally calibrated, does a disagreement-scaled interval achieve its nominal coverage at every lead time from 1 to 24 hours, and is it sharper than a constant-width interval at the same coverage?
+  \item \textbf{RQ3.} Does it stay close to nominal coverage in the regimes that matter most to operators: heatwaves, cold snaps and holidays?
+  \item \textbf{RQ4.} Which members of the model panel earn their place, given what each costs to run?
+\end{itemize}
+
+\subsection{Contributions}
+\todo{revise this list together with the abstract once the main claim is agreed.}
+\begin{itemize}
+  \item \textbf{A disagreement-scaled conformal interval for short-term load forecasting}, in which a panel of seven structurally different forecasters supplies the hour-by-hour scale and split conformal calibration supplies the coverage guarantee. The scale is floored so that hours on which all models agree cannot produce an unboundedly narrow interval.
+  \item \textbf{Calibration per lead time}: a separate scale factor for each hour ahead, so that the stated coverage holds across the whole 24-hour horizon rather than only on average over it.
+  \item \textbf{An evaluation on five and a half years of hourly ISO New England load}, with a full test year, a replication on a second test year, daily forecast origins, external baselines (conformalized quantile regression, volatility-scaled and constant-width conformal intervals, and statistical and neural point forecasters), and coverage reported by lead time, by weather and calendar regime, and by forecast difficulty.
+  \item \textbf{Evidence on what each panel member contributes}, including the pretrained foundation model, through leave-one-model-out ablations reported together with each model's run time.
+  \item \textbf{A fully reproducible release}: code, processed data and a script that regenerates every number in this paper from the committed result files.
+\end{itemize}
+
+%=================================================================
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Probabilistic Load Forecasting}
+Short-term load forecasting has a long history in which multiple linear regression on temperature, calendar and their interactions remains a strong benchmark~\cite{hong2010vanilla}. Hong and Fan's tutorial review~\cite{hong2016plf} set out the case for probabilistic rather than point forecasts and surveyed the methods for producing them. The Global Energy Forecasting Competitions made probabilistic load forecasting a community benchmark: GEFCom2012 for point and hierarchical forecasts~\cite{hong2014gefcom2012}, GEFCom2014 with probabilistic tracks scored by the pinball loss~\cite{hong2016gefcom2014}, and GEFCom2017 for hierarchical probabilistic forecasts, whose qualifying match used ISO New England zonal and system load~\cite{hong2019gefcom2017}. Conformal methods have also been applied to short-term load directly, for example conformalized quantile regression on transmission-system load~\cite{matulin2023cqrload}. The choice of weather inputs is itself a modelling decision with measurable effect~\cite{hong2015weatherstation}.
+
+\subsection{Forecast Combination and Disagreement as Uncertainty}
+Combining forecasts is among the most reliable ways to improve accuracy, and simple averages are notoriously hard to beat~\cite{wang2023combinations}. In machine learning, the disagreement among independently trained models is used as an estimate of epistemic uncertainty; deep ensembles are the best-known example~\cite{lakshminarayanan2017deepensembles}. These approaches produce a spread but no coverage guarantee: an ensemble's spread can be systematically too narrow or too wide.
+
+\subsection{Conformal Prediction}
+Conformal prediction converts any score into prediction sets with distribution-free, finite-sample coverage~\cite{vovk2005alrw,angelopoulos2021gentle}. Its inductive (split) form, which fits the models once and calibrates on held-out data, was introduced for regression by Papadopoulos et al.~\cite{papadopoulos2002icm}, who also proposed \emph{normalizing} the absolute residual by an estimate of each example's difficulty so that intervals are narrower for easy examples and wider for hard ones~\cite{papadopoulos2002icm,papadopoulos2008normalized}. Lei et al.~\cite{lei2018distributionfree} gave a general treatment of split conformal regression including locally weighted scores, and conformalized quantile regression (CQR) calibrates the output of a quantile regressor~\cite{romano2019cqr}. CUAD uses the normalized form; its specific choice is to take the difficulty estimate from the disagreement of a heterogeneous model panel.
+
+\subsection{Conformal Prediction for Time Series}
+Time series violate the exchangeability on which the classical guarantee rests. Several lines of work address this. EnbPI uses an ensemble of bootstrap models and leave-one-out residuals to build intervals for dynamic time series~\cite{xu2021enbpi}, and SPCI extends it by modelling the residual sequence~\cite{xu2023spci}. Adaptive Conformal Inference (ACI) updates the miscoverage level online so that long-run coverage holds under distribution shift~\cite{gibbs2021aci}, and aggregated variants have been studied on electricity data~\cite{zaffran2022agaci}. Barber et al.~\cite{barber2023beyond} bound the coverage loss when exchangeability fails. For multi-step forecasting, separate calibration per horizon~\cite{stankeviciute2021cfrnn} and online multi-step methods~\cite{wang2024onlinemultistep} have been proposed, and a recent benchmark found multi-step split conformal prediction to meet a 90\% target with the best efficiency among the methods compared~\cite{sabashvili2026cpbench}. EnCQR combines a bootstrap ensemble with conformalized quantile regression for probabilistic time-series forecasting~\cite{jensen2022encqr}, and CPTC couples online conformal prediction with a model of the underlying state to handle abrupt change points in non-stationary series~\cite{sun2025cptc}.
+
+\subsection{Uncertainty from Ensemble Spread, Calibrated}
+The closest mechanism to ours is a recent study in data assimilation that scales the conformal score by the standard deviation of a neural-network ensemble and compares the result with raw ensemble spread~\cite{george2026cpda}. Work on aggregating conformity scores across ensemble members~\cite{rivera2024cpensembles} is related but combines members' scores rather than using their disagreement as the scale. Whether disagreement carries information is itself contested: a study of seven LLM-based financial forecasters found that their error rises with their disagreement, but that the error of a no-change forecast rises almost identically, so disagreement there tracked how hard a period was rather than adding information beyond it~\cite{ramdowar2026advisors}. We test the same question for load by comparing against an interval scaled by recent load volatility instead of by disagreement (Section~\ref{sec:baselines}). In energy, stepwise conformalized quantile regression, which fits a separate correction for each forecast step of a multi-quantile model, has been applied to multi-step net-load forecasting in microgrids~\cite{energies2026stepwisecp}, and split conformal prediction with a random forest to the heating and cooling loads of simulated buildings~\cite{energies2024cpbuilding}. Calibrating each lead time separately is therefore not new in itself~\cite{stankeviciute2021cfrnn,energies2026stepwisecp}; what CUAD adds is the scale that each lead time's factor multiplies.
+
+\subsection{Foundation Models for Time Series}
+Pretrained time-series foundation models forecast new series without task-specific training: Chronos~\cite{ansari2024chronos} and Chronos-2~\cite{ansari2025chronos2}, and TimesFM~\cite{das2024timesfm}, among others. Their probabilistic outputs are not necessarily calibrated~\cite{adler2026tsfmcalibrated}, which motivates wrapping them in conformal procedures~\cite{achour2025tsfmcp}. Recent load-forecasting benchmarks of these models report results on ERCOT hourly load~\cite{simeone2026tsfmload} and under covariate uncertainty~\cite{kaljevic2026tsfmcovariate}. We include a foundation model as one member of the panel, not as the forecaster, because a model trained on different data and by a different principle is likely to err differently from models fitted to the target series.
+
+\subsection{Agentic and LLM-Based Load Forecasting}
+Recent work uses large language model agents to manage the stages of a load-forecasting pipeline~\cite{zuo2025llmload}. That line of work and ours share an architecture in which several specialised components contribute to one forecast, but it reports point forecasts; our concern is the calibrated uncertainty of the combined output. ITA-LF fine-tunes a large language model on historical load, calendar, weather and news, with a reasoning agent that selects the news relevant to each forecast~\cite{wang2026italf}; it, too, reports point forecasts. In CUAD no language model produces a forecast value.
+
+\subsection{Research Gaps}
+Three gaps motivate this work. First, disagreement among \emph{heterogeneous} forecasters, as opposed to resampled copies of one model, has not been evaluated as the scale of a conformal interval for system load. Second, most conformal evaluations in load forecasting report coverage averaged over the horizon, which can hide under-coverage at particular lead times. Third, coverage is rarely reported separately for the weather and calendar regimes in which operators most need it, or for the hours on which forecasting is hardest.
+
+%=================================================================
+\section{Materials and Methods}
+\label{sec:method}
+
+Figure~\ref{fig:system} summarises the system. Each stage takes a defined input and hands a defined output to the next, and every stage's output is saved so that any forecast can be inspected or recomputed.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig3_system.pdf}
+\caption{The CUAD pipeline. R1 builds one hourly feature table from load, weather and calendar data. R2 runs seven independent forecasters on that table. R3 combines their forecasts into a consensus and measures how much they disagree. R4 scales the disagreement into an interval using a separate calibration year. R5 returns the point forecast, the interval, and each model's deviation from the consensus, and stores the record of the run.}
+\label{fig:system}
+\end{figure}
+
+\subsection{Data}
+\label{sec:data}
+The target is hourly system load for ISO New England~\cite{isone2026data}, the operator of the bulk power system for the six New England states. Its web services return hourly system load from 1~June 2019 onwards; requests for earlier days return no data (accessed 30~November 2026). We use 1~June 2019 to 31~December 2024. After the 168-hour warm-up that the longest load lag requires, the feature table runs from 8~June 2019 to 31~December 2024: 48{,}821 consecutive hours, with no missing or imputed hour. Hourly weather for a single point in Boston, Massachusetts (42.36$^{\circ}$\,N, 71.06$^{\circ}$\,W), is taken from the Open-Meteo historical archive~\cite{openmeteo2023}: 2-m air temperature, relative humidity, 10-m wind speed, precipitation and shortwave (solar) radiation. Calendar information comprises hour of day, day of week, month, a weekend indicator and United States federal holidays, all in local time (US/Eastern). Timestamps are stored in UTC; local calendar days, including the split boundaries and the forecast origins, follow US/Eastern, so the daylight-saving transitions produce local days of 23 and 25 hours rather than gaps or duplicates.
+
+\textbf{Weather over the forecast horizon.} The models receive \emph{observed} weather for the hours they forecast, the ex post setting common in load-forecasting studies~\cite{hong2016plf}. This isolates the quality of the uncertainty estimate from the quality of a weather forecast. Operational use would substitute numerical weather predictions, whose own errors would widen the intervals (Section~\ref{sec:limitations}).
+
+\subsection{Features}
+Every model that uses covariates reads the same table of 33 features, built once. Fourteen are computed from the load series: lags of 1, 2, 6, 12, 24, 48 and 168 hours; 24-hour and 168-hour rolling means; the 24-hour rolling standard deviation, maximum and minimum; and 1-hour and 24-hour load differences. Nineteen are known in advance: the five weather variables; heating and cooling degree-hours relative to 18~$^{\circ}$C; hour of day, day of week, month, weekend and holiday indicators; sine and cosine encodings of hour, day of week and month; and a temperature-by-hour interaction~\cite{hong2010vanilla}. Load-derived features use only load observed up to the forecast origin: during a multi-step forecast they are recomputed from the model's own earlier predictions, never from the actual load of the hours being forecast. An automated audit confirms that no feature uses information from the hour being forecast or later.
+
+\subsection{Study Design}
+\label{sec:design}
+The data are split strictly forward in time at local midnight (Figure~\ref{fig:design}): the models are trained on 8~June 2019 to 31~December 2022 (31{,}277 hours), the calibration scale factors are fitted on 2023 (8{,}760 hours), and every reported number comes from 2024, which no model and no calibration step has seen. % hours: data/processed/ISO-NE/splits.json
+Within the test year a forecast is issued every day at local midnight for the following 24 hours, giving \TestOrigins{} forecast origins and \TestHours{} scored hours. Because every origin is at midnight, lead time $h$ is also the $h$-th hour of the local day, so calibrating per lead time also absorbs the daily cycle in forecast difficulty. Section~\ref{sec:res-replication} repeats the whole procedure on a second split that tests on 2023.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig5_study_design.pdf}
+\caption{Study design. Training, calibration and test periods follow one another in time, so no future information reaches any model. In the test year, forecasts are issued daily at local midnight for the next 24 hours. Regime windows are defined from the data as described in Section~\ref{sec:design}.}
+\label{fig:design}
+\end{figure}
+
+\textbf{Regimes.} Each test day is labelled from the local daily temperature extremes. A day is a \emph{heatwave} day if its maximum temperature is at or above the 95th percentile of the training years' daily maxima (32.2~$^{\circ}$C), in a run of at least two such days; a \emph{cold snap} day if its minimum is at or below the 5th percentile of the training years' daily minima ($-8.8$~$^{\circ}$C), in a run of at least two such days; and a \emph{holiday} if it is a federal holiday or the day before or after one. A day that qualifies for more than one label takes the first of holiday, heatwave, cold snap; all other days are \emph{normal}. The thresholds are fixed from the training years before any test hour is scored, and no model reads the labels. The 2024 test year has \HeatwaveHours{} heatwave, \ColdSnapHours{} cold-snap and \HolidayHours{} holiday hours.
+
+\subsection{The Model Panel}
+Table~\ref{tab:panel} lists the seven forecasters. We call each one an \emph{agent} in the software sense: an independent forecasting unit with a common interface (fit, predict, report its own status) that the orchestration layer runs in parallel and whose output it can exclude when the unit fails. The agents are statistical, machine-learning and foundation models; none is a language model. They were chosen to differ in principle, because a panel whose members fail in the same way would not disagree when it matters. Each model is trained once on the training years, with hyperparameters fixed before any evaluation and not tuned. At each origin it receives the load observed up to that origin. The four feature-based models forecast the 24 hours recursively, feeding each predicted hour back into the load features for the next; SARIMA and Chronos forecast the 24 hours directly from the load history.
+
+\begin{table}[H]
+\begin{adjustwidth}{-\extralength}{0cm}
+\centering
+\caption{The seven forecasters in the panel and their fixed settings. ``Features'': the 33-feature table; ``load'': the load history alone.}
+\label{tab:panel}
+\small
+\begin{tabular}{llll}
+\toprule
+\textbf{Model} & \textbf{Family} & \textbf{Inputs} & \textbf{Settings} \\
+\midrule
+Ridge regression~\cite{hoerl1970ridge} & linear & features & $\lambda = 1$ \\
+LightGBM~\cite{ke2017lightgbm} & gradient-boosted trees & features & 200 trees, learning rate 0.05, 31 leaves \\
+XGBoost~\cite{chen2016xgboost} & gradient-boosted trees & features & 200 trees, learning rate 0.05, depth 6 \\
+LightGBM quantile~\cite{ke2017lightgbm,koenker1978quantile} & gradient-boosted quantile & features & median of the 5\%/50\%/95\% models; as LightGBM \\
+LSTM~\cite{hochreiter1997lstm} & recurrent network & load (168~h) & 1 layer, 64 units, Adam, $\le$30 epochs, early stopping \\
+SARIMA~\cite{hyndman2021fpp3} & statistical & load & $(1,0,1)(1,1,1)_{24}$, fitted on the last 500 training hours \\
+Chronos-Bolt (base)~\cite{ansari2024chronos,chronosbolt2024} & pretrained foundation & load (512~h) & zero-shot, median forecast \\
+\bottomrule
+\end{tabular}
+\end{adjustwidth}
+\end{table}
+
+\subsection{Consensus and Disagreement}
+For a forecast issued at origin $t$ for lead time $h$ (the hour $t+h$), let $\hat{y}^{(1)}_{t,h},\dots,\hat{y}^{(M)}_{t,h}$ be the forecasts of the $M=7$ models. The point forecast is their mean,
+\begin{equation}
+\hat{y}_{t,h} = \frac{1}{M}\sum_{i=1}^{M} \hat{y}^{(i)}_{t,h},
+\label{eq:point}
+\end{equation}
+and the disagreement is their standard deviation,
+\begin{equation}
+s_{t,h} = \sqrt{\frac{1}{M}\sum_{i=1}^{M}\left(\hat{y}^{(i)}_{t,h} - \hat{y}_{t,h}\right)^{2}}.
+\label{eq:spread}
+\end{equation}
+In words: $\hat{y}$ is where the models land on average, and $s$ is how far apart they land. A model whose run fails, or which falls back to a placeholder forecast, is excluded from both quantities for that origin rather than replaced; at least two usable models are required. In the reported runs no model output was excluded at any calibration or test origin.
+
+\subsection{From Disagreement to a Calibrated Interval}
+\label{sec:calibration}
+The interval is derived in three steps (Figure~\ref{fig:calibration}). We start from the simplest version and show why each change is needed.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig4_calibration.pdf}
+\caption{Calibration in three steps. (1) For every hour of the calibration year, measure how wrong the consensus was in units of the models' spread. (2) Take the 90th percentile of those scores, separately for each lead time. (3) Multiply today's spread by that factor to obtain today's interval. The bar chart on the right is a schematic of the idea that each lead time receives its own factor; the fitted values are reported in Section~\ref{sec:res-horizon}.}
+\label{fig:calibration}
+\end{figure}
+
+\textbf{Constant width.} The simplest conformal interval uses the absolute error $r = |y-\hat{y}|$ as the score on the calibration year, takes its empirical $(1-\alpha)$ quantile $\hat{q}$, and reports $\hat{y}\pm\hat{q}$. Under exchangeability it achieves coverage of at least $1-\alpha$~\cite{vovk2005alrw,lei2018distributionfree}, but its width is the same in every hour: too wide on easy hours and too narrow on hard ones (Figure~\ref{fig:concept}).
+
+\textbf{Scaled by disagreement.} Dividing the error by a difficulty estimate makes the interval adapt~\cite{papadopoulos2002icm,lei2018distributionfree}. With disagreement as the estimate, the score is $|y-\hat{y}|/s$. This has a practical defect: on hours where all seven models happen to agree closely, $s$ is near zero and the score becomes very large, which inflates $\hat{q}$ for every other hour. We therefore add a floor $\beta>0$:
+\begin{equation}
+r_{t,h} = \frac{\left|y_{t+h} - \hat{y}_{t,h}\right|}{s_{t,h} + \beta},
+\label{eq:score}
+\end{equation}
+with $\beta$ set to the median calibration-year spread, a rule fixed before the test year is seen ($\beta = \BetaMW$~MW in the main run). Table~\ref{tab:ablation} reports the effect of other choices.
+
+\textbf{One scale factor per lead time.} Forecast difficulty differs from one lead time to the next, so a single factor fitted to all lead times together over-covers some lead times and under-covers others (Section~\ref{sec:res-horizon}). We fit one factor per lead time $h$. Let $\mathcal{C}_h$ be the calibration scores at lead time $h$, with $n_h = |\mathcal{C}_h|$. Then
+\begin{equation}
+\hat{q}_h = \text{the } \left\lceil (n_h+1)(1-\alpha)\right\rceil\text{-th smallest value of } \mathcal{C}_h,
+\label{eq:qhat}
+\end{equation}
+and the interval for a new forecast is
+\begin{equation}
+\left[\,\hat{y}_{t,h} - \hat{q}_h\,(s_{t,h}+\beta),\;\; \hat{y}_{t,h} + \hat{q}_h\,(s_{t,h}+\beta)\,\right].
+\label{eq:interval}
+\end{equation}
+In words: the interval is the consensus plus or minus the day's disagreement, stretched by the factor that, in the calibration year, would have captured 90\% of actual loads at that lead time. If calibration and test hours are exchangeable, Equation~\eqref{eq:interval} contains the actual load with probability at least $1-\alpha$ at each lead time~\cite{lei2018distributionfree}. Because load is a time series, exchangeability holds only approximately; we therefore also report an adaptive variant and measure coverage directly rather than relying on the guarantee.
+
+\textbf{Adaptive variant.} Following Gibbs and Cand\`es~\cite{gibbs2021aci}, the miscoverage level is updated after each observed hour,
+\begin{equation}
+\alpha_{t+1} = \alpha_t + \gamma\left(\alpha - \mathbb{1}\{y_t \notin \text{interval}_t\}\right),
+\label{eq:aci}
+\end{equation}
+so that the interval widens after misses and narrows after a run of hits, keeping long-run coverage near $1-\alpha$ under drift. We use $\gamma = 0.005$, the value used by Gibbs and Cand\`es, fixed in advance. Each lead time runs its own update, warmed up on the calibration year, and a lead time's outcome enters the update only once that hour has been observed.
+
+\subsection{A Worked Example}
+To make the arithmetic concrete, consider one hour with illustrative values (not results). Suppose the seven models forecast 15.0, 15.4, 15.6, 15.8, 16.0, 16.2 and 17.0~GW. Their mean is $\hat{y}=15.86$~GW and their standard deviation is $s=0.59$~GW. With a floor $\beta=0.46$~GW and a calibrated factor for this lead time of $\hat{q}_h=1.9$, the half-width is $1.9\times(0.59+0.46)=2.00$~GW, so the 90\% interval is $[13.86, 17.86]$~GW. Had the models agreed more closely, say with $s=0.15$~GW, the same factor would give a half-width of only $1.16$~GW. If the actual load turns out to be 17.1~GW, the score for this hour (Equation~\eqref{eq:score}) is $|17.1-15.86|/1.05 = 1.18$, which would enter the calibration set for the next year.
+
+\subsection{Attribution}
+Each forecast is returned with every model's deviation from the consensus, $\hat{y}^{(i)}_{t,h}-\hat{y}_{t,h}$. This lets an operator see which model pulled the forecast up or down on a given hour; for example, that the foundation model forecast a higher peak than the tree models.
+
+\subsection{Baselines}
+\label{sec:baselines}
+\textbf{Point forecasts:} seasonal na\"ive (the same hour one week earlier); Holt--Winters exponential smoothing with an additive damped trend~\cite{gardner1985damped} and additive daily seasonality~\cite{hyndman2021fpp3}, re-fitted at each origin; Prophet~\cite{taylor2018prophet}; N-BEATS~\cite{oreshkin2020nbeats}; and each panel member alone.
+
+\textbf{Intervals.} All but CQR are built on CUAD's own point forecast, so they differ from CUAD only in how the interval is sized:
+\begin{itemize}
+  \item \emph{Raw panel spread}: $\hat{y} \pm z_{0.95}\, s$ with $z_{0.95}=1.645$, the disagreement taken at face value without calibration.
+  \item \emph{Constant-width conformal, pooled factor}: one $\hat{q}$ of $|y-\hat{y}|$ over all lead times.
+  \item \emph{Constant-width conformal, per-lead-time factor}: one $\hat{q}_h$ of $|y-\hat{y}|$ per lead time. This is per-lead calibration \emph{without} disagreement, so the comparison with CUAD isolates what disagreement adds.
+  \item \emph{Volatility-scaled conformal}: identical to CUAD except that the 24-hour rolling standard deviation of observed load at the forecast origin replaces the panel spread, with the same floor rule and per-lead factors. It asks whether disagreement adds anything beyond recent variability~\cite{ramdowar2026advisors}.
+  \item \emph{CQR}: conformalized quantile regression~\cite{romano2019cqr} on the 5\% and 95\% forecasts of the LightGBM quantile member, with one correction per lead time.
+  \item \emph{CUAD, pooled factor} and \emph{CUAD, adaptive (ACI)}: the variants described in Section~\ref{sec:calibration}.
+\end{itemize}
+Two choices were fixed before any test result was computed: the per-lead-time constant-width interval is the headline comparison, and the ``best single model'' is the panel member with the lowest MAPE on the calibration year.
+
+\subsection{Metrics}
+Point accuracy is reported as MAPE, RMSE and MAE. For an interval $[\ell,u]$ at level $1-\alpha$ and outcome $y$, coverage (PICP) is the fraction of hours with $\ell\le y\le u$, width is $u-\ell$, and the Winkler (interval) score~\cite{winkler1972interval,gneiting2007scoring} is
+\begin{equation}
+W = (u-\ell) + \frac{2}{\alpha}(\ell-y)\,\mathbb{1}\{y<\ell\} + \frac{2}{\alpha}(y-u)\,\mathbb{1}\{y>u\},
+\label{eq:winkler}
+\end{equation}
+which rewards narrow intervals and penalises misses in proportion to how far they miss; lower is better. We also report the pinball loss of the interval endpoints~\cite{hong2016gefcom2014}, coverage by lead time, by regime and by forecast difficulty, and the rank correlation between spread and absolute error. Point forecasts are compared with the Diebold--Mariano test with the Harvey--Leybourne--Newbold correction~\cite{diebold1995dm,harvey1997hln}. Every summary metric is given with a 95\% percentile interval from a moving-block bootstrap over forecast origins, with blocks of \BootBlockDays{} days and \BootN{} resamples; differences between methods use the same resamples for both, so their intervals are paired. The evaluation follows the calibration-and-sharpness principle~\cite{gneiting2007sharpness}: sharper intervals are preferred only at equal coverage.
+
+\subsection{Reproducibility}
+Every random number generator is seeded with the same fixed seed, and each model is trained once; we did not re-train the neural members with different seeds. A second complete run of the forecasting pipeline reproduced every panel forecast and interval metric exactly. Every reported number is written to a result file by the released code, and a check script re-derives the headline numbers from those files and writes them as the macros typeset in this paper (Appendix~\ref{app:provenance}).
+
+\subsection{What Is Not Claimed}
+We do not claim a new forecasting model, a new conformal guarantee, novelty for normalizing conformal scores, which dates to~\cite{papadopoulos2002icm}, or novelty for calibrating each lead time separately~\cite{stankeviciute2021cfrnn,energies2026stepwisecp}. The contribution is the use of heterogeneous-panel disagreement as the scale, its combination with per-lead-time calibration for hourly system load, and the evaluation described above.
+
+%=================================================================
+\section{Results}
+\label{sec:results}
+All numbers in this section come from committed result files produced by the released code; Appendix~\ref{app:provenance} maps each one to its file. Unless stated otherwise, intervals are at the 90\% level, results are on the 2024 test year at a 24-hour horizon, and bracketed ranges are 95\% bootstrap intervals. Reductions are relative to the named comparison: a negative reduction means that CUAD's Winkler score or width is the larger.
+
+\subsection{Point Accuracy}
+Table~\ref{tab:point} compares point forecasts. The panel mean, which is CUAD's point forecast, has the lowest MAPE, \pci{\PanelMAPE}{\PanelMAPELo}{\PanelMAPEHi}, but it is not distinguishable from the best single member, \BestSingleName{} (\pci{\BestSingleMAPE}{\BestSingleMAPELo}{\BestSingleMAPEHi}; MAPE reduction \pci{\MapeRedBest}{\MapeRedBestLo}{\MapeRedBestHi}; Diebold--Mariano $p = \BestSingleDMp$). All four external baselines are clearly less accurate than the panel mean (Diebold--Mariano $p<0.001$). Combining the panel therefore costs nothing in accuracy, but its value lies in the disagreement it supplies rather than in a better point forecast.
+
+\begin{table}[H]
+\begin{adjustwidth}{-\extralength}{0cm}
+\centering
+\caption{Point accuracy on the 2024 test year, 24-hour-ahead forecasts, with 95\% bootstrap intervals. Source: \texttt{results/benchmark\_main.csv}.}
+\label{tab:point}
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{Forecaster} & \textbf{MAPE (\%)} & \textbf{RMSE (MW)} & \textbf{MAE (MW)} \\
+\midrule
+\tablebody{generated/table2.tex}
+\bottomrule
+\end{tabular}
+\end{adjustwidth}
+\end{table}
+
+\subsection{Coverage and Sharpness}
+\label{sec:res-main}
+Table~\ref{tab:main} is the main result. Three findings stand out.
+
+\emph{Calibration is necessary.} Taken at face value, the raw panel spread covers only about 70\% of hours: the models agree with each other more than they agree with the actual load. Every calibrated interval comes much closer to the target.
+
+\emph{CUAD is close to nominal coverage.} CUAD covers \pci{\CuadCov}{\CuadCovLo}{\CuadCovHi} of test hours, an interval that contains the 90\% target; the per-lead-time constant-width interval covers \pci{\BaseCov}{\BaseCovLo}{\BaseCovHi}. The adaptive variant and CQR are the only methods whose point estimate reaches 90\%.
+
+\emph{On average, CUAD is not sharper than the strongest simple comparisons.} Against the headline comparison, the per-lead-time constant-width interval, CUAD's Winkler score is indistinguishable: a reduction of \pci{\WinklerRedBase}{\WinklerRedBaseLo}{\WinklerRedBaseHi}, with intervals that are wider (width reduction \pci{\WidthRedBase}{\WidthRedBaseLo}{\WidthRedBaseHi}) but cover more hours. Against the volatility-scaled interval the difference is also within the bootstrap interval (\pci{\WinklerRedVol}{\WinklerRedVolLo}{\WinklerRedVolHi}). CUAD's Winkler score is clearly lower than that of the pooled constant-width interval (\pci{\WinklerRedPooledBase}{\WinklerRedPooledBaseLo}{\WinklerRedPooledBaseHi}) and of CQR (\pci{\WinklerRedCqr}{\WinklerRedCqrLo}{\WinklerRedCqrHi}), whose intervals are far wider. The pooled-factor version of CUAD shows where most of that advantage comes from: with a single factor its Winkler score is worse than the per-lead constant-width interval's. Calibrating each lead time separately does most of the work; scaling by disagreement does not, on average, make the interval sharper. Where disagreement does help is in \emph{which} hours receive the width (Section~\ref{sec:res-difficulty}).
+
+\begin{table}[H]
+\begin{adjustwidth}{-\extralength}{0cm}
+\centering
+\caption{Interval quality on the 2024 test year, 90\% nominal level, averaged over lead times 1--24, with 95\% bootstrap intervals. The constant-width widths have no interval because they do not depend on the test hours. Source: \texttt{results/benchmark\_main.csv}.}
+\label{tab:main}
+\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Interval method} & \textbf{Cov.\ (\%)} & \textbf{Width (MW)} & \textbf{Winkler (MW)} & \textbf{Pinball (MW)} \\
+\midrule
+\tablebody{generated/table3.tex}
+\bottomrule
+\end{tabular}
+\end{adjustwidth}
+\end{table}
+
+\subsection{Coverage at Every Lead Time}
+\label{sec:res-horizon}
+Figure~\ref{fig:horizon} shows coverage and width separately for each hour ahead. A single factor fitted over all lead times fails badly at individual lead times: the pooled-factor CUAD interval over-covers the first hours and falls to \LeadMinCovPooled\% at lead~\LeadMinHPooled, and the pooled constant-width interval falls to \LeadMinCovPooledBase\% at lead~\LeadMinHPooledBase. Per-lead factors remove most of this. CUAD's coverage ranges from \LeadMinCovCuad\% (lead~\LeadMinHCuad) to \LeadMaxCovCuad\% (lead~\LeadMaxHCuad), against a minimum of \LeadMinCovBase\% (lead~\LeadMinHBase) for the per-lead constant-width interval, and the adaptive variant stays between \LeadMinCovAci\% and \LeadMaxCovAci\%. The fitted factors $\hat{q}_h$ range from \QhatMin{} to \QhatMax{} (pooled factor: \QhatPooled). The width does not grow steadily with lead time. Because every origin is at midnight, lead time is also the hour of the day, and the intervals are widest from late morning to mid-afternoon, when load rises and peaks, and narrower overnight: CUAD's mean width is \WidthFirstCuad{}~MW at lead~1 and \WidthLastCuad{}~MW at lead~24.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig6_coverage_by_lead.pdf}
+\caption{Coverage (left) and mean width (right) of the 90\% interval at each lead time, for six interval methods. The solid line is the 90\% target. Lead time $h$ is also the $h$-th hour of the local day, because forecasts are issued at midnight.}
+\label{fig:horizon}
+\end{figure}
+
+\subsection{Does Disagreement Carry Information?}
+Figure~\ref{fig:spread} groups test hours by the size of the panel's disagreement. The mean absolute error of the consensus rises steadily with the spread, from \SpreadMaeFirst{}~MW in the lowest spread decile to \SpreadMaeLast{}~MW in the highest, and the rank correlation between spread and absolute error over all test hours is \nci{\RhoAll}{\RhoAllLo}{\RhoAllHi}. Much of this, however, is the daily cycle that both quantities share. Within each lead time the correlation is \nci{\RhoLead}{\RhoLeadLo}{\RhoLeadHi}, similar to that of the 24-hour load volatility (\nci{\RhoVolLead}{\RhoVolLeadLo}{\RhoVolLeadHi}), and it remains \nci{\RhoPartialVol}{\RhoPartialVolLo}{\RhoPartialVolHi} after controlling for volatility. The answer to RQ1 is therefore a qualified yes: disagreement carries information about the error hour by hour, and some of it is not contained in recent volatility, but the signal is weak once lead time is accounted for. This differs from the finding for financial forecasters~\cite{ramdowar2026advisors}, where disagreement added nothing beyond period difficulty.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig7_spread_vs_error.pdf}
+\caption{Left: mean absolute error of the consensus forecast for test hours grouped into deciles of panel spread. Right: coverage of the CUAD and per-lead-time constant-width 90\% intervals in the same deciles. Error bars are 95\% bootstrap intervals; the title gives the within-lead-time rank correlation.}
+\label{fig:spread}
+\end{figure}
+
+\subsection{Coverage on the Hardest Hours}
+\label{sec:res-difficulty}
+Average coverage can hide where the misses fall. Figure~\ref{fig:difficulty} splits the test hours into deciles of three difficulty measures, each defined within lead time and known when the forecast is issued: the panel's disagreement, the 24-hour load volatility, and the distance of the temperature from 18~$^{\circ}$C.
+
+\emph{Disagreement.} On the 20\% of hours where the models disagree most, CUAD covers \pci{\HardDisCovCuad}{\HardDisCovCuadLo}{\HardDisCovCuadHi}, against \pci{\HardDisCovBase}{\HardDisCovBaseLo}{\HardDisCovBaseHi} for the per-lead constant-width interval: a lead of \nci{\HardDisLeadBase}{\HardDisLeadBaseLo}{\HardDisLeadBaseHi} percentage points. The lead over the volatility-scaled interval is \nci{\HardDisLeadVolsc}{\HardDisLeadVolscLo}{\HardDisLeadVolscHi} points, and over CQR \nci{\HardDisLeadCqr}{\HardDisLeadCqrLo}{\HardDisLeadCqrHi} points, which is not distinguishable from zero. These hours are genuinely harder: the constant-width interval, which ignores disagreement, covers \EasyDisCovBase\% of the 20\% of hours where the models agree most but only \HardDisCovBase\% of those where they disagree most. The cost is on the easy hours. Where the models agree most, CUAD covers only \pci{\EasyDisCovCuad}{\EasyDisCovCuadLo}{\EasyDisCovCuadHi}: agreement among the models does not guarantee that they are right.
+
+\emph{Volatility and temperature.} On the 20\% most volatile hours CUAD covers \pci{\HardVolCovCuad}{\HardVolCovCuadLo}{\HardVolCovCuadHi}, \nci{\HardVolLeadBase}{\HardVolLeadBaseLo}{\HardVolLeadBaseHi} points more than the per-lead constant-width interval and the same as the volatility-scaled interval (\nci{\HardVolLeadVolsc}{\HardVolLeadVolscLo}{\HardVolLeadVolscHi} points). By temperature, CUAD has no advantage over the per-lead constant-width interval (\nci{\HardTempLeadBase}{\HardTempLeadBaseLo}{\HardTempLeadBaseHi} points on the 20\% of hours furthest from 18~$^{\circ}$C).
+
+Because the disagreement deciles are defined by the quantity that CUAD scales by, its advantage there is partly built in; the volatility and temperature measures are the independent checks, and on them the advantage is smaller or absent.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig11_coverage_by_difficulty.pdf}
+\caption{Coverage of the 90\% interval in deciles of three difficulty measures, from the easiest (D1) to the hardest (D10) tenth of test hours, each defined within lead time: model disagreement (left), 24-hour load volatility at the forecast origin (centre) and distance of the temperature from 18~$^{\circ}$C (right). Error bars are 95\% bootstrap intervals. Source: \texttt{results/coverage\_by\_difficulty.csv}.}
+\label{fig:difficulty}
+\end{figure}
+
+\subsection{Coverage in the Regimes That Matter}
+\label{sec:res-regime}
+Figure~\ref{fig:regime} reports coverage separately for normal hours, holidays, heatwaves and cold snaps. Over the \StressHours{} stress hours together, CUAD covers \pci{\StressCovCuad}{\StressCovCuadLo}{\StressCovCuadHi}, against \pci{\StressCovBase}{\StressCovBaseLo}{\StressCovBaseHi} for the per-lead constant-width interval, \pci{\StressCovVol}{\StressCovVolLo}{\StressCovVolHi} for the volatility-scaled interval, \pci{\StressCovCqr}{\StressCovCqrLo}{\StressCovCqrHi} for CQR and \pci{\StressCovAci}{\StressCovAciLo}{\StressCovAciHi} for the adaptive variant. By regime, CUAD covers \RegCovHolidayCuad\% of holiday hours (per-lead constant width: \RegCovHolidayBase\%), \RegCovHeatwaveCuad\% of heatwave hours (\RegCovHeatwaveBase\%) and \RegCovColdSnapCuad\% of cold-snap hours (\RegCovColdSnapBase\%). CQR covers only \RegCovColdSnapCqr\% of cold-snap hours. With so few hours in each stress regime the bootstrap intervals are wide and overlap in every regime, so these differences should not be read as established. The answer to RQ3 is that CUAD stays within a few points of nominal coverage in every regime, as does its adaptive variant, but its advantage over the strongest simple interval in these regimes is not established.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig8_coverage_by_regime.pdf}
+\caption{Coverage of the 90\% interval by regime, with 95\% bootstrap intervals. The number of test hours in each regime is shown under its group. Regime thresholds are fixed from the training years.}
+\label{fig:regime}
+\end{figure}
+
+\subsection{Staying Calibrated Through the Year}
+Figure~\ref{fig:rolling} tracks 30-day coverage across the test year. Coverage drifts with the season: the 30-day coverage of split-calibrated CUAD falls to \RollMinCovCuad\% in the 30 days to \RollMinDateCuad{} and rises to \RollMaxCovCuad\% in the 30 days to \RollMaxDateCuad. The per-lead constant-width interval drifts in the same way, down to \RollMinCovBase\% (30 days to \RollMinDateBase). The adaptive variant raises the worst 30-day coverage to \RollMinCovAci\% (30 days to \RollMinDateAci) but does not remove the seasonal pattern, because with $\gamma = 0.005$ and one update per day at each lead time it adapts over months rather than weeks. Calibration on one year transfers to the next only approximately; this is the exchangeability caveat of Section~\ref{sec:calibration}, made visible.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig9_rolling_coverage.pdf}
+\caption{Thirty-day trailing coverage of the 90\% interval through the 2024 test year, split versus adaptive calibration. Shaded bands mark heatwave, cold-snap and holiday days.}
+\label{fig:rolling}
+\end{figure}
+
+\subsection{Ablations: Spread Measure, Floor and Pooling}
+Table~\ref{tab:ablation} varies one design choice at a time. The floor matters most. Without it ($\beta=0$) coverage rises but the intervals widen and the Winkler score worsens markedly, because hours on which the models happen to agree inflate the calibrated factor; a floor at the 10th percentile of the calibration spread is in between. The range of the forecasts performs like their standard deviation, while the interquartile range is worse. Pooling the factor over lead times worsens the Winkler score by about as much as removing the floor.
+
+\begin{table}[H]
+\caption{Ablation of CUAD design choices on the 2024 test year, with 95\% bootstrap intervals. Each row changes one choice from the default (standard deviation, median floor, per-lead-time factor). Source: \texttt{results/ablation\_design.csv}.}
+\label{tab:ablation}
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{Variant} & \textbf{Coverage (\%)} & \textbf{Mean width (MW)} & \textbf{Winkler (MW)} \\
+\midrule
+\tablebody{generated/table4.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Which Models Earn Their Place}
+Figure~\ref{fig:ablation} removes one model at a time, and Table~\ref{tab:cost} reports what each costs to run. Removing any member raises CUAD's Winkler score. The increase is clearly above zero for five members: Ridge (\nci{\LooWinklerRidge}{\LooWinklerRidgeLo}{\LooWinklerRidgeHi}~MW), Chronos-Bolt (\nci{\LooWinklerChronos}{\LooWinklerChronosLo}{\LooWinklerChronosHi}~MW), LightGBM (\nci{\LooWinklerLightgbm}{\LooWinklerLightgbmLo}{\LooWinklerLightgbmHi}~MW), XGBoost (\nci{\LooWinklerXgboost}{\LooWinklerXgboostLo}{\LooWinklerXgboostHi}~MW) and the LightGBM quantile model (\nci{\LooWinklerQuantile}{\LooWinklerQuantileLo}{\LooWinklerQuantileHi}~MW). For the LSTM (\nci{\LooWinklerLstm}{\LooWinklerLstmLo}{\LooWinklerLstmHi}~MW) and SARIMA (\nci{\LooWinklerSarima}{\LooWinklerSarimaLo}{\LooWinklerSarimaHi}~MW) the effect is uncertain. The LSTM is the least accurate member on its own; removing it improves the point forecast (MAPE change \nci{\LooMapeLstm}{\LooMapeLstmLo}{\LooMapeLstmHi} points) but narrows the intervals and lowers coverage (\nci{\LooCovLstm}{\LooCovLstmLo}{\LooCovLstmHi} points). Every member forecasts an origin in about a tenth of a second or less, so the whole panel is cheap to run.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig10_leave_one_out.pdf}
+\caption{Leave-one-model-out: change in CUAD's Winkler score (left) and coverage (right) when each model is removed from the seven-model panel, with 95\% bootstrap intervals. A positive Winkler change means the model helps. Each label gives the model's mean forecast time per origin.}
+\label{fig:ablation}
+\end{figure}
+
+\begin{table}[H]
+\begin{adjustwidth}{-\extralength}{0cm}
+\centering
+\caption{Cost of each panel member: training time, mean forecast time per origin and hardware. For Chronos-Bolt the training time is the time to load the pretrained model. Source: \texttt{results/cost\_latency.csv}.}
+\label{tab:cost}
+\small
+\begin{tabular}{lccl}
+\toprule
+\textbf{Model} & \textbf{Train (s)} & \textbf{Forecast/origin (ms)} & \textbf{Hardware} \\
+\midrule
+\tablebody{generated/table5.tex}
+\bottomrule
+\end{tabular}
+\end{adjustwidth}
+\end{table}
+
+\subsection{Replication on a Second Test Year}
+\label{sec:res-replication}
+To check whether these findings depend on 2024, we repeated the whole procedure, with nothing about the method changed, on a second split: training on 8~June 2019 to 31~December 2021, calibration on 2022 and testing on 2023 (\RepTestOrigins{} origins, \RepTestHours{} hours), with the regime thresholds re-fitted on the shorter training period. The year 2023 was the calibration year of the main split and was examined during development, so this is a replication check rather than a second untouched test. Table~\ref{tab:replication} sets the main quantities side by side, and Appendix~\ref{app:replication} gives the full 2023 tables.
+
+The pattern repeats. The panel mean again has the lowest MAPE (\RepPanelMAPE\%), \pci{\RepMapeRedBest}{\RepMapeRedBestLo}{\RepMapeRedBestHi} below \RepBestSingleName{} by the bootstrap, though the Diebold--Mariano test does not separate them ($p=\RepBestSingleDMp$). CUAD covers \pci{\RepCuadCov}{\RepCuadCovLo}{\RepCuadCovHi}; it again ties the per-lead constant-width and volatility-scaled intervals on Winkler score and again clearly beats the pooled constant-width interval and CQR. On the hours where the models disagree most, CUAD again covers more than the per-lead constant-width interval, by \nci{\RepHardDisLeadBase}{\RepHardDisLeadBaseLo}{\RepHardDisLeadBaseHi} points, and it again under-covers the hours where they agree most (\RepEasyDisCovCuad\%). The advantage on the most volatile hours does \emph{not} replicate: \nci{\RepHardVolLeadBase}{\RepHardVolLeadBaseLo}{\RepHardVolLeadBaseHi} points over the per-lead constant-width interval, and \nci{\RepHardVolLeadVolsc}{\RepHardVolLeadVolscLo}{\RepHardVolLeadVolscHi} points against the volatility-scaled interval. Two differences from 2024 stand out. The 2023 test year has no heatwave hours, so its regime results cover only holidays and cold snaps. And the first lead time is under-covered by the three intervals calibrated per lead time on the panel mean (CUAD \RepLeadMinCovCuad\% at lead~\RepLeadMinHCuad; per-lead constant width \RepLeadMinCovBase\% at lead~\RepLeadMinHBase; and the volatility-scaled interval), a shift between the 2022 calibration year and 2023 that the adaptive variant largely corrects (lowest lead-time coverage \RepLeadMinCovAci\%).
+
+\begin{table}[H]
+\begin{adjustwidth}{-\extralength}{0cm}
+\centering
+\caption{The main quantities in the two test years, with 95\% bootstrap intervals. Reductions and differences are CUAD relative to the named method; positive values favour CUAD. ``Hardest 20\%'' and ``easiest 20\%'' are the two highest and two lowest deciles of the named difficulty measure, within lead time.}
+\label{tab:replication}
+\footnotesize
+\begin{tabular}{lcc}
+\toprule
+\textbf{Quantity} & \textbf{2024 (main)} & \textbf{2023 (replication)} \\
+\midrule
+MAPE of the panel mean (\%) & \nci{\PanelMAPE}{\PanelMAPELo}{\PanelMAPEHi} & \nci{\RepPanelMAPE}{\RepPanelMAPELo}{\RepPanelMAPEHi} \\
+MAPE of the best single member (\%) & \BestSingleName: \nci{\BestSingleMAPE}{\BestSingleMAPELo}{\BestSingleMAPEHi} & \RepBestSingleName: \nci{\RepBestSingleMAPE}{\RepBestSingleMAPELo}{\RepBestSingleMAPEHi} \\
+Diebold--Mariano $p$, panel mean vs best single & $\BestSingleDMp$ & $\RepBestSingleDMp$ \\
+CUAD coverage (\%) & \nci{\CuadCov}{\CuadCovLo}{\CuadCovHi} & \nci{\RepCuadCov}{\RepCuadCovLo}{\RepCuadCovHi} \\
+Winkler reduction vs per-lead constant width (\%) & \nci{\WinklerRedBase}{\WinklerRedBaseLo}{\WinklerRedBaseHi} & \nci{\RepWinklerRedBase}{\RepWinklerRedBaseLo}{\RepWinklerRedBaseHi} \\
+Winkler reduction vs volatility-scaled (\%) & \nci{\WinklerRedVol}{\WinklerRedVolLo}{\WinklerRedVolHi} & \nci{\RepWinklerRedVol}{\RepWinklerRedVolLo}{\RepWinklerRedVolHi} \\
+Winkler reduction vs pooled constant width (\%) & \nci{\WinklerRedPooledBase}{\WinklerRedPooledBaseLo}{\WinklerRedPooledBaseHi} & \nci{\RepWinklerRedPooledBase}{\RepWinklerRedPooledBaseLo}{\RepWinklerRedPooledBaseHi} \\
+Winkler reduction vs CQR (\%) & \nci{\WinklerRedCqr}{\WinklerRedCqrLo}{\WinklerRedCqrHi} & \nci{\RepWinklerRedCqr}{\RepWinklerRedCqrLo}{\RepWinklerRedCqrHi} \\
+Coverage, hardest 20\% by disagreement: CUAD / per-lead constant width (\%) & \HardDisCovCuad{} / \HardDisCovBase & \RepHardDisCovCuad{} / \RepHardDisCovBase \\
+\quad difference (points) & \nci{\HardDisLeadBase}{\HardDisLeadBaseLo}{\HardDisLeadBaseHi} & \nci{\RepHardDisLeadBase}{\RepHardDisLeadBaseLo}{\RepHardDisLeadBaseHi} \\
+CUAD coverage, easiest 20\% by disagreement (\%) & \nci{\EasyDisCovCuad}{\EasyDisCovCuadLo}{\EasyDisCovCuadHi} & \nci{\RepEasyDisCovCuad}{\RepEasyDisCovCuadLo}{\RepEasyDisCovCuadHi} \\
+Hardest 20\% by volatility, difference vs per-lead constant width (points) & \nci{\HardVolLeadBase}{\HardVolLeadBaseLo}{\HardVolLeadBaseHi} & \nci{\RepHardVolLeadBase}{\RepHardVolLeadBaseLo}{\RepHardVolLeadBaseHi} \\
+Hardest 20\% by volatility, difference vs volatility-scaled (points) & \nci{\HardVolLeadVolsc}{\HardVolLeadVolscLo}{\HardVolLeadVolscHi} & \nci{\RepHardVolLeadVolsc}{\RepHardVolLeadVolscLo}{\RepHardVolLeadVolscHi} \\
+Stress-hour coverage: CUAD / per-lead constant width (\%) & \StressCovCuad{} / \StressCovBase & \RepStressCovCuad{} / \RepStressCovBase \\
+Heatwave hours in the test year & \HeatwaveHours & \RepHeatwaveHours \\
+\bottomrule
+\end{tabular}
+\end{adjustwidth}
+\end{table}
+
+%=================================================================
+\section{Discussion}
+\label{sec:discuss}
+
+\subsection{What the Interval Gives an Operator}
+On average, CUAD's interval is neither narrower nor sharper than a constant-width interval calibrated per lead time. What it changes is where the width goes. It is narrower when the models agree and wider when they disagree, and the hours on which they disagree are the hours on which the constant-width interval misses most often: on the fifth of hours where the models disagree most, the per-lead constant-width interval covers \HardDisCovBase\% (2024) and \RepHardDisCovBase\% (2023), and CUAD \HardDisCovCuad\% and \RepHardDisCovCuad\%. For an operator this means that a CUAD interval is a more reliable statement on exactly the hours that look uncertain, while a constant-width interval concentrates its misses there. Calibrated intervals also serve decisions beyond reserves. On the same ISO New England grid, scheduling flexible loads against an imperfect, weather-blind carbon-intensity forecast retained about 88\% of the saving available with perfect foresight~\cite{saha2026carbonaware}; an interval of known coverage lets such a scheduler decide how much margin to keep when it acts on a forecast.
+
+\subsection{When Disagreement Is Not Enough}
+Disagreement measures how differently the models respond to the same inputs. It cannot detect errors the models share, for example when every model receives the same misleading weather input or when demand changes for a reason absent from all features. The results show this directly: on the fifth of hours where the models agree most, CUAD covers only \EasyDisCovCuad\% (2024) and \RepEasyDisCovCuad\% (2023). Disagreement also does not substitute for a measure of recent volatility: the volatility-scaled interval matches CUAD's average Winkler score in both years, and CUAD's advantage on the most volatile hours appears in 2024 but not in 2023. Combining both signals in the scale is an obvious extension, but it should be developed and selected on calibration data, not on the test years reported here.
+
+\subsection{Relation to Other Ensemble-Based Conformal Methods}
+EnbPI and EnCQR obtain their ensemble by resampling one model class, so their members share inductive biases; CUAD's members differ in principle. We did not compare against these methods, so the evidence here bears only on the contrast with single-model intervals: CQR on the strongest quantile model produces intervals far wider than CUAD's for similar coverage, and it covers only \RegCovColdSnapCqr\% (2024) and \RepRegCovColdSnapCqr\% (2023) of cold-snap hours. The closest mechanism, ensemble-scaled conformal intervals in data assimilation~\cite{george2026cpda}, uses an ensemble of one neural architecture. \todo{state whether our results agree with their finding once it has been checked against the paper.}
+
+\subsection{The Foundation Model as a Panel Member}
+Chronos-Bolt sees only the load history and was trained on other series, yet removing it worsens CUAD's Winkler score about as much as removing any other member (by \LooWinklerChronos{}~MW in 2024 and \RepLooWinklerChronos{}~MW in 2023) and worsens the point forecast (MAPE change \nci{\LooMapeChronos}{\LooMapeChronosLo}{\LooMapeChronosHi} points in 2024). It forecasts an origin in a few tens of milliseconds on a GPU (Table~\ref{tab:cost}), which supports including a model built on a different principle precisely because it errs differently.
+
+\subsection{Limitations}
+\label{sec:limitations}
+The study uses one system operator, one weather location and two test years, and the second test year is a replication check rather than an untouched test. Weather inputs over the horizon are observed rather than forecast (Section~\ref{sec:data}), so the intervals reflect model uncertainty but not weather-forecast uncertainty. The coverage guarantee assumes exchangeability between calibration and test hours, which a load series satisfies only approximately; coverage drifts with the season (Figure~\ref{fig:rolling}), and in 2023 the first lead time was under-covered. CUAD under-covers when the models agree. The regime samples are small, and the 2023 test year has no heatwave hours. The hyperparameters were fixed rather than tuned, and the neural members were trained with a single seed, so run-to-run variation from re-training is not measured.
+
+\subsection{Future Work}
+Four extensions follow directly: passing CUAD intervals to carbon-aware schedulers of flexible loads~\cite{saha2026carbonaware}; invoking the most expensive panel members only when the inexpensive ones already disagree; replacing observed weather with archived numerical weather predictions; and evaluating the same procedure on further system operators and years.
+
+%=================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+\todo{rewrite once the main claim is agreed; the text below predates the results.} We asked whether the disagreement among structurally different load forecasters can be turned into an interval that operators can rely on. Calibrating that disagreement separately for each hour ahead gave 90\% intervals with \tbd\% coverage on a full held-out year of ISO New England load, \tbd\% sharper than a constant-width interval by Winkler score, and with \tbd\% coverage on heatwave, cold-snap and holiday hours against \tbd\% for the constant-width interval. The interval is narrow when the models agree and wide when they do not, which is the behaviour an operator needs from a statement of uncertainty. The code, the processed data and every number in this paper are released so that the results can be reproduced and the method applied to other grids.
+
+%=================================================================
+\appendixtitles{yes}
+\appendixstart
+\appendix
+\section{Provenance of Reported Numbers}
+\label{app:provenance}
+Every number quoted in the text is a \LaTeX{} macro, and every table body is a file, written by \texttt{scripts/check\_numbers.py} from the result files that \texttt{python main.py report} produces. The script reads only those files, so a reader can regenerate every number from the release without the models or the forecast store. It also re-derives the headline numbers from the CSV files and checks the files against one another (for example, that coverage by lead time, by regime and by difficulty decile averages back to the overall coverage); all checks pass for both test years. Its output file \texttt{provenance.csv} lists each macro with its value, source file and row and column. Table~\ref{tab:provenance} lists the result files.
+
+\begin{table}[H]
+\caption{Result files behind the tables and figures. All are written by \texttt{python main.py report} into \texttt{results/} (main run) and \texttt{results/folds/test2023/} (replication).}
+\label{tab:provenance}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{File} & \textbf{Used in} \\
+\midrule
+\texttt{benchmark\_main.csv} & Tables~\ref{tab:point} and~\ref{tab:main} \\
+\texttt{headline.json} & paired differences in the text \\
+\texttt{coverage\_by\_horizon.csv} & Figure~\ref{fig:horizon} \\
+\texttt{spread\_vs\_error.csv} & Figure~\ref{fig:spread} \\
+\texttt{spread\_error\_correlation.csv} & rank correlations in the text \\
+\texttt{coverage\_by\_difficulty.csv} & Figure~\ref{fig:difficulty} \\
+\texttt{coverage\_by\_regime.csv} & Figure~\ref{fig:regime} \\
+\texttt{coverage\_rolling.csv} & Figure~\ref{fig:rolling} \\
+\texttt{ablation\_design.csv} & Table~\ref{tab:ablation} \\
+\texttt{ablation\_agents.csv} & Figure~\ref{fig:ablation} \\
+\texttt{cost\_latency.csv} & Table~\ref{tab:cost} \\
+\texttt{panel\_test\_week.csv} & Figure~\ref{fig:motivating} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Full Results for the 2023 Replication}
+\label{app:replication}
+Tables~\ref{tab:rep-point} and~\ref{tab:rep-main} repeat Tables~\ref{tab:point} and~\ref{tab:main} for the replication split (calibration 2022, test 2023).
+
+\begin{table}[H]
+\begin{adjustwidth}{-\extralength}{0cm}
+\centering
+\caption{Point accuracy on the 2023 test year (replication), 24-hour-ahead forecasts, with 95\% bootstrap intervals. Source: \texttt{results/folds/test2023/benchmark\_main.csv}.}
+\label{tab:rep-point}
+\small
+\begin{tabular}{lccc}
+\toprule
+\textbf{Forecaster} & \textbf{MAPE (\%)} & \textbf{RMSE (MW)} & \textbf{MAE (MW)} \\
+\midrule
+\tablebody{generated/rep2023/table2.tex}
+\bottomrule
+\end{tabular}
+\end{adjustwidth}
+\end{table}
+
+\begin{table}[H]
+\begin{adjustwidth}{-\extralength}{0cm}
+\centering
+\caption{Interval quality on the 2023 test year (replication), 90\% nominal level, with 95\% bootstrap intervals. Source: \texttt{results/folds/test2023/benchmark\_main.csv}.}
+\label{tab:rep-main}
+\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Interval method} & \textbf{Cov.\ (\%)} & \textbf{Width (MW)} & \textbf{Winkler (MW)} & \textbf{Pinball (MW)} \\
+\midrule
+\tablebody{generated/rep2023/table3.tex}
+\bottomrule
+\end{tabular}
+\end{adjustwidth}
+\end{table}
+
+%=================================================================
+\authorcontributions{Conceptualization, K.S., R.K. and J.V.; methodology, K.S., R.K., A.Y. and R.S.; software, K.S., R.K., A.Y. and R.S.; validation, K.S., A.Y. and R.S.; formal analysis, K.S., A.Y., R.S. and E.P.; investigation, K.S., A.Y. and R.S.; resources, E.P.; data curation, K.S. and A.Y.; writing---original draft preparation, K.S. and R.K.; writing---review and editing, K.S., R.K., A.Y., R.S., J.V. and E.P.; visualization, K.S. and R.K.; supervision, E.P., R.K. and K.S.; project administration, K.S. and R.K. All authors have read and agreed to the published version of the manuscript.}
+
+\funding{\todo{funding statement; state the APC waiver here only if granted in writing.}}
+
+\institutionalreview{Not applicable.}
+\informedconsent{Not applicable.}
+
+\dataavailability{Code, processed data and all result files are available at \url{https://github.com/anacodicAI-labs/cuad-stlf} \todo{confirm final repository name and add the Zenodo DOI of the release tag}. ISO New England load data are publicly available from ISO New England; weather data are from the Open-Meteo archive.}
+
+\acknowledgments{\todo{acknowledge the Boston University Shared Computing Cluster, if the authors agree.}}
+
+\conflictsofinterest{The authors declare no conflicts of interest.}
+
+%=================================================================
+\reftitle{References}
+\bibliography{bibs}
+
+\end{document}
