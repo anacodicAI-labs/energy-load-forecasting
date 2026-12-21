@@ -5,7 +5,7 @@ Reads only the files `python main.py report` writes into results/ (CSV and
 JSON; no forecast store, no model code), so a reader can check every number
 in the paper from the released files alone:
 
-    python scripts/check_numbers.py [--results results] [--out results/paper]
+    python scripts/check_numbers.py [--results results] [--out results/paper] [--prefix Rep]
 
 1. Checks: each headline number in headline.json is recomputed from the CSVs
    (e.g. the Winkler reduction from the two Winkler scores in
@@ -72,7 +72,8 @@ def tex_escape(text: str) -> str:
 def fmt(x, digits: int) -> str:
     if x is None or (isinstance(x, float) and not math.isfinite(x)):
         return "--"
-    return f"{float(x):.{digits}f}"
+    v = round(float(x), digits)
+    return f"{0.0 if v == 0 else v:.{digits}f}"  # no "-0.0"
 
 
 def cell(v, lo, hi, digits: int, scale: float = 1.0) -> str:
@@ -98,7 +99,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--results", type=Path, default=Path("results"))
     ap.add_argument("--out", type=Path, default=None, help="default: <results>/paper")
+    ap.add_argument(
+        "--prefix", default="",
+        help="prepended to every macro name, so a second run's numbers can sit beside the main run's "
+             "in one paper (e.g. --prefix Rep for the replication fold: \\RepCuadCov)",
+    )
     args = ap.parse_args(argv)
+    if args.prefix and not args.prefix.isalpha():
+        ap.error(f"--prefix must be letters only (a LaTeX macro name), got {args.prefix!r}")
     res: Path = args.results
     out: Path = args.out or res / "paper"
     out.mkdir(parents=True, exist_ok=True)
@@ -239,6 +247,89 @@ def main(argv: list[str] | None = None) -> int:
     book.macro("BootBlockDays", str(boot["block_days"]), "report_meta.json", "bootstrap.block_days")
     book.macro("BootN", str(boot["n_bootstrap"]), "report_meta.json", "bootstrap.n_bootstrap")
 
+    # Regimes, lead times, the year, the panel and the test week. A regime with
+    # no test hours (2023 has no heatwave) gets "--", so every fold defines the
+    # same macro names.
+    def num(x) -> float | None:
+        return None if x is None or pd.isna(x) else float(x)
+
+    def pct(x) -> str:
+        return fmt(None if num(x) is None else 100 * num(x), 1)
+
+    reg_stem = {"cuad": "Cuad", base: "Base", "cqr": "Cqr", "volatility_scaled": "Vol", "cuad_aci": "Aci",
+                "constant_width": "PooledBase"}
+    if regime is not None:
+        reg = regime.set_index(["method", "regime"])
+        for m, mstem in reg_stem.items():
+            for r, rstem in (("normal", "Normal"), ("holiday", "Holiday"), ("heatwave", "Heatwave"),
+                             ("cold_snap", "ColdSnap")):
+                row = reg.loc[(m, r)] if (m, r) in reg.index and reg.loc[(m, r), "n"] > 0 else None
+                sel = f"method={m}, regime={r}, picp x 100"
+                for suffix, col in (("", "picp"), ("Lo", "picp_lo"), ("Hi", "picp_hi")):
+                    book.macro(f"RegCov{rstem}{mstem}{suffix}", pct(None if row is None else row[col]), R,
+                               sel + {"": "", "Lo": " (CI lower)", "Hi": " (CI upper)"}[suffix])
+    L = "coverage_by_horizon.csv"
+    lead_stem = {"cuad": "Cuad", "cuad_pooled": "Pooled", base: "Base", "constant_width": "PooledBase",
+                 "cuad_aci": "Aci", "volatility_scaled": "Vol", "cqr": "Cqr"}
+    for m, mstem in lead_stem.items():
+        g = byh[byh["method"] == m].sort_values("h")
+        if g.empty:
+            continue
+        lo_i, hi_i = g["picp"].idxmin(), g["picp"].idxmax()
+        book.macro(f"LeadMinCov{mstem}", pct(g.loc[lo_i, "picp"]), L, f"method={m}, min picp over h, x 100")
+        book.macro(f"LeadMinH{mstem}", str(int(g.loc[lo_i, "h"])), L, f"method={m}, h of min picp")
+        book.macro(f"LeadMaxCov{mstem}", pct(g.loc[hi_i, "picp"]), L, f"method={m}, max picp over h, x 100")
+        book.macro(f"LeadMaxH{mstem}", str(int(g.loc[hi_i, "h"])), L, f"method={m}, h of max picp")
+        book.macro(f"WidthFirst{mstem}", fmt(g["mean_width"].iloc[0], 0), L, f"method={m}, h=1, mean_width")
+        book.macro(f"WidthLast{mstem}", fmt(g["mean_width"].iloc[-1], 0), L, f"method={m}, h=max, mean_width")
+    roll_file = res / "coverage_rolling.csv"
+    if roll_file.is_file():
+        roll = pd.read_csv(roll_file).dropna(subset=["picp_30d"])
+        for m, mstem in (("cuad", "Cuad"), ("cuad_aci", "Aci"), (base, "Base")):
+            g = roll[roll["method"] == m]
+            if g.empty:
+                continue
+            lo_i, hi_i = g["picp_30d"].idxmin(), g["picp_30d"].idxmax()
+            for stem, i, word in (("Min", lo_i, "min"), ("Max", hi_i, "max")):
+                book.macro(f"Roll{stem}Cov{mstem}", pct(g.loc[i, "picp_30d"]), "coverage_rolling.csv",
+                           f"method={m}, {word} picp_30d x 100")
+                book.macro(f"Roll{stem}Date{mstem}", pd.Timestamp(g.loc[i, "date"]).strftime("%-d %B %Y"),
+                           "coverage_rolling.csv", f"method={m}, date of {word} picp_30d")
+    loo_file = res / "ablation_agents.csv"
+    if loo_file.is_file():
+        loo = pd.read_csv(loo_file).set_index("removed")
+        loo_stem = {"ridge": "Ridge", "lightgbm": "Lightgbm", "xgboost": "Xgboost", "lstm": "Lstm",
+                    "sarima": "Sarima", "quantile": "Quantile", "foundation_ts": "Chronos"}
+        for a, astem in loo_stem.items():
+            if a not in loo.index:
+                continue
+            r = loo.loc[a]
+            book.check(f"leave out {a}: d_winkler = its Winkler - CUAD's", r["winkler"] - bench.loc["cuad", "Winkler"],
+                       r["d_winkler"], tol=1e-4)
+            for metric, mstem, digits in (("d_winkler", "Winkler", 0), ("d_mape", "Mape", 2), ("d_picp", "Cov", 1),
+                                          ("d_width_mw", "Width", 0)):
+                for suffix, col in (("", metric), ("Lo", f"{metric}_lo"), ("Hi", f"{metric}_hi")):
+                    book.macro(f"Loo{mstem}{astem}{suffix}", fmt(num(r[col]), digits), "ablation_agents.csv",
+                               f"removed={a}, {col}")
+    week_file = res / "panel_test_week.csv"
+    if week_file.is_file():
+        wk = pd.read_csv(week_file)
+        ts = pd.to_datetime(wk["timestamp"], utc=True).dt.tz_convert("US/Eastern")
+        W = "panel_test_week.csv"
+        book.macro("WeekStart", ts.min().strftime("%-d %B"), W, "first timestamp, US/Eastern")
+        book.macro("WeekEnd", ts.max().strftime("%-d %B %Y"), W, "last timestamp, US/Eastern")
+        book.macro("WeekHeatwaveHours", str(int((wk["regime"] == "heatwave").sum())), W, "rows with regime=heatwave")
+        book.macro("WeekInsideCuadOnly", str(int(wk["inside_cuad_only"].sum())), W, "sum inside_cuad_only")
+        book.macro("WeekInsideConstOnly", str(int(wk["inside_const_only"].sum())), W, "sum inside_const_only")
+    sve_file = res / "spread_vs_error.csv"
+    if sve_file.is_file():
+        sve = pd.read_csv(sve_file).sort_values("spread_bin")
+        S = "spread_vs_error.csv"
+        book.macro("SpreadMaeFirst", fmt(sve["mae"].iloc[0], 0), S, "lowest spread decile, mae")
+        book.macro("SpreadMaeLast", fmt(sve["mae"].iloc[-1], 0), S, "highest spread decile, mae")
+    book.macro("ExcludedOutputs", str(sum(len(v) for v in rmeta.get("exclusions", {}).values())), "report_meta.json",
+               "members excluded at any calibration or test origin")
+
     # --- tables -------------------------------------------------------------------------
     t2 = []
     for m, name in TABLE2_BASELINES.items():
@@ -281,9 +372,10 @@ def main(argv: list[str] | None = None) -> int:
         + (" + uncommitted changes" if rmeta["store"].get("git_dirty") else "")
         + (f", fold {rmeta['store']['fold']}" if rmeta["store"].get("fold") else ""),
     ]
-    lines += [f"\\newcommand{{\\{n}}}{{{v}}}" for n, v, _, _ in book.macros]
+    macros = [(args.prefix + n, v, f, sel) for n, v, f, sel in book.macros]
+    lines += [f"\\newcommand{{\\{n}}}{{{v}}}" for n, v, _, _ in macros]
     (out / "numbers.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    pd.DataFrame(book.macros, columns=["macro", "value", "file", "selector"]).to_csv(out / "provenance.csv", index=False)
+    pd.DataFrame(macros, columns=["macro", "value", "file", "selector"]).to_csv(out / "provenance.csv", index=False)
 
     print(f"{len(book.macros)} macros, tables 2-5 -> {out}/")
     print(f"{book.checks} checks, {len(book.failures)} failed")

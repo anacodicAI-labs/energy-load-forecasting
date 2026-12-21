@@ -161,6 +161,19 @@ def test_check_numbers_passes_and_writes_latex(reported, tmp_path):
     assert {"macro", "value", "file", "selector"} == set(prov.columns) and prov["macro"].is_unique
 
 
+def test_check_numbers_prefix_renames_every_macro(reported, tmp_path):
+    out, _ = reported
+    mod = _check_numbers()
+    assert mod.main(["--results", str(out), "--out", str(tmp_path), "--prefix", "Rep"]) == 0
+    tex = (tmp_path / "numbers.tex").read_text()
+    names = [ln.split("{", 2)[1] for ln in tex.splitlines() if ln.startswith("\\newcommand")]
+    assert names and all(n.startswith("\\Rep") for n in names)
+    assert "\\newcommand{\\RepCuadCov}" in tex and "\\newcommand{\\CuadCov}" not in tex
+    assert pd.read_csv(tmp_path / "provenance.csv")["macro"].str.startswith("Rep").all()
+    with pytest.raises(SystemExit):
+        mod.main(["--results", str(out), "--out", str(tmp_path), "--prefix", "Rep2023"])
+
+
 def test_check_numbers_catches_a_changed_number(reported, tmp_path):
     out, _ = reported
     work = tmp_path / "results"
