@@ -54,6 +54,8 @@ Eugene Pinsky$^{2,*}$}
 
 \AuthorNames{Kavach Shah, Rashanjot Kaur, Allan Yu, Rajan Saha, Jayant Velichety and Eugene Pinsky}
 
+\AuthorCitation{Shah, K.; Kaur, R.; Yu, A.; Saha, R.; Velichety, J.; Pinsky, E.}
+
 \address{%
 $^{1}$ \quad Boston University, Boston, MA 02215, USA \todo{department}\\
 $^{2}$ \quad MET Department of Computer Science, Boston University, Boston, MA 02215, USA\\
@@ -63,7 +65,7 @@ $^{5}$ \quad Conestoga High School, Berwyn, PA 19312, USA \todo{confirm ZIP}\\
 $^{6}$ \quad \todo{affiliation}}
 \corres{Correspondence: epinsky@bu.edu}
 
-\abstract{\todo{The abstract, the contributions list and the conclusion are rewritten once the authors agree the paper's main claim. The text below predates the results, and several of its claims are not supported by them; see Sections~\ref{sec:res-main}, \ref{sec:res-difficulty} and~\ref{sec:res-replication}.} Grid operators schedule reserves against a range of possible demand, not a single number, yet most short-term load forecasters report a point estimate with no reliable statement of how far to trust it. A single model also looks equally confident on a calm night and during a heatwave, which is exactly when it is most likely to be wrong. We present CUAD (Calibrated Uncertainty from Agent Disagreement), a forecaster in which seven structurally different models (linear, gradient-boosted, recurrent, statistical, quantile and a pretrained time-series foundation model) forecast hourly system load independently. Their disagreement serves as an hour-by-hour uncertainty signal, and conformal calibration, fitted separately for every lead time, converts that signal into prediction intervals whose stated coverage holds across the 24-hour horizon. On six years of hourly ISO New England load, evaluated over a full held-out test year, the 90\% intervals achieve \tbd\% coverage (target 90\%) with a Winkler score \tbd\% lower than a constant-width conformal interval at equal coverage, and coverage during heatwaves, cold snaps and holidays of \tbd\%, against \tbd\% for the constant-width baseline. The intervals widen when, and only when, the models disagree, which gives operators a range that is tight on easy hours and honest on hard ones. Code, processed data and every reported number are released openly.}
+\abstract{Grid operators schedule reserves against a range of possible demand, so a load forecast is only as useful as its statement of uncertainty. We ask whether the disagreement among structurally different forecasters can supply that statement. In CUAD (Calibrated Uncertainty from Agent Disagreement), seven models (linear, gradient-boosted, recurrent, statistical, quantile and a pretrained time-series foundation model) forecast hourly system load independently; their spread sets the width of each hour's interval, and split conformal calibration, fitted for each lead time, sets its coverage. On ISO New England load from 2019 to 2024, tested on all of 2024 and replicated on 2023, the 90\% intervals cover \CuadCov\% and \RepCuadCov\% of hours. On average they are no sharper than a constant-width interval calibrated per lead time: the Winkler scores are statistically indistinguishable in both years. The difference is where the width goes. On the fifth of hours where the models disagree most, CUAD covers \HardDisCovCuad\% and \RepHardDisCovCuad\%, against \HardDisCovBase\% and \RepHardDisCovBase\% for the constant-width interval. Agreement is a weaker signal: CUAD under-covers the hours where the models agree most (\EasyDisCovCuad\% and \RepEasyDisCovCuad\%), and its advantage on the most volatile hours held only in 2024. Code, processed data and every reported number are released.}
 
 \keyword{short-term load forecasting; probabilistic forecasting; prediction intervals; conformal prediction; uncertainty quantification; forecast combination; ensemble disagreement; time-series foundation models; smart grids; ISO New England}
 
@@ -97,15 +99,14 @@ Disagreement on its own, however, is only a heuristic. Seven models that spread 
 \begin{itemize}
   \item \textbf{RQ1.} Does the disagreement among heterogeneous forecasters carry information about the size of the forecast error, hour by hour?
   \item \textbf{RQ2.} Once conformally calibrated, does a disagreement-scaled interval achieve its nominal coverage at every lead time from 1 to 24 hours, and is it sharper than a constant-width interval at the same coverage?
-  \item \textbf{RQ3.} Does it stay close to nominal coverage in the regimes that matter most to operators: heatwaves, cold snaps and holidays?
+  \item \textbf{RQ3.} Does it stay close to nominal coverage on the hours that are hardest to forecast, and in the regimes that matter most to operators: heatwaves, cold snaps and holidays?
   \item \textbf{RQ4.} Which members of the model panel earn their place, given what each costs to run?
 \end{itemize}
 
 \subsection{Contributions}
-\todo{revise this list together with the abstract once the main claim is agreed.}
 \begin{itemize}
-  \item \textbf{A disagreement-scaled conformal interval for short-term load forecasting}, in which a panel of seven structurally different forecasters supplies the hour-by-hour scale and split conformal calibration supplies the coverage guarantee. The scale is floored so that hours on which all models agree cannot produce an unboundedly narrow interval.
-  \item \textbf{Calibration per lead time}: a separate scale factor for each hour ahead, so that the stated coverage holds across the whole 24-hour horizon rather than only on average over it.
+  \item \textbf{A disagreement-scaled conformal interval for short-term load forecasting}, in which a panel of seven structurally different forecasters supplies the hour-by-hour scale and split conformal calibration, fitted separately for each lead time as in~\cite{stankeviciute2021cfrnn,energies2026stepwisecp}, supplies the coverage guarantee. The scale is floored so that hours on which all models agree cannot produce an unboundedly narrow interval.
+  \item \textbf{Evidence on where disagreement helps and where it does not}: on average the interval ties a constant-width interval calibrated per lead time, but it moves width to the hours on which the models disagree, where the constant-width interval misses most, and this coverage gain replicates on a second test year. It under-covers the hours on which the models agree, and its gain on the most volatile hours does not replicate.
   \item \textbf{An evaluation on five and a half years of hourly ISO New England load}, with a full test year, a replication on a second test year, daily forecast origins, external baselines (conformalized quantile regression, volatility-scaled and constant-width conformal intervals, and statistical and neural point forecasters), and coverage reported by lead time, by weather and calendar regime, and by forecast difficulty.
   \item \textbf{Evidence on what each panel member contributes}, including the pretrained foundation model, through leave-one-model-out ablations reported together with each model's run time.
   \item \textbf{A fully reproducible release}: code, processed data and a script that regenerates every number in this paper from the committed result files.
@@ -500,7 +501,7 @@ Four extensions follow directly: passing CUAD intervals to carbon-aware schedule
 %=================================================================
 \section{Conclusion}
 \label{sec:conclusion}
-\todo{rewrite once the main claim is agreed; the text below predates the results.} We asked whether the disagreement among structurally different load forecasters can be turned into an interval that operators can rely on. Calibrating that disagreement separately for each hour ahead gave 90\% intervals with \tbd\% coverage on a full held-out year of ISO New England load, \tbd\% sharper than a constant-width interval by Winkler score, and with \tbd\% coverage on heatwave, cold-snap and holiday hours against \tbd\% for the constant-width interval. The interval is narrow when the models agree and wide when they do not, which is the behaviour an operator needs from a statement of uncertainty. The code, the processed data and every number in this paper are released so that the results can be reproduced and the method applied to other grids.
+We asked whether the disagreement among structurally different load forecasters can be turned into an interval that operators can rely on. Scaled by the panel's disagreement and calibrated for each hour ahead, CUAD's 90\% intervals covered \CuadCov\% of the hours of a held-out year of ISO New England load and \RepCuadCov\% of the hours of a replication year. On average they were no sharper than a constant-width interval calibrated per lead time; their value lies in where the width goes. On the hours where the models disagreed most, CUAD covered \HardDisCovCuad\% and \RepHardDisCovCuad\%, while the constant-width interval fell to \HardDisCovBase\% and \RepHardDisCovBase\%. Two limits qualify this. Agreement among the models does not mean that they are right, so CUAD under-covers the hours that look calmest; and its advantage on the most volatile hours held in only one of the two years. For an operator, CUAD gives an interval that is reliable on the hours that look uncertain, with a known weakness on the hours that look certain. Combining disagreement with a volatility signal, selected on calibration data, is the natural next step. The code, the processed data and every number in this paper are released so that the results can be reproduced and the method applied to other grids.
 
 %=================================================================
 \appendixtitles{yes}
@@ -573,14 +574,14 @@ Tables~\ref{tab:rep-point} and~\ref{tab:rep-main} repeat Tables~\ref{tab:point} 
 %=================================================================
 \authorcontributions{Conceptualization, K.S., R.K. and J.V.; methodology, K.S., R.K., A.Y. and R.S.; software, K.S., R.K., A.Y. and R.S.; validation, K.S., A.Y. and R.S.; formal analysis, K.S., A.Y., R.S. and E.P.; investigation, K.S., A.Y. and R.S.; resources, E.P.; data curation, K.S. and A.Y.; writing---original draft preparation, K.S. and R.K.; writing---review and editing, K.S., R.K., A.Y., R.S., J.V. and E.P.; visualization, K.S. and R.K.; supervision, E.P., R.K. and K.S.; project administration, K.S. and R.K. All authors have read and agreed to the published version of the manuscript.}
 
-\funding{\todo{funding statement; state the APC waiver here only if granted in writing.}}
+\funding{This research received no external funding.}
 
 \institutionalreview{Not applicable.}
 \informedconsent{Not applicable.}
 
 \dataavailability{Code, processed data and all result files are available at \url{https://github.com/anacodicAI-labs/cuad-stlf} \todo{confirm final repository name and add the Zenodo DOI of the release tag}. ISO New England load data are publicly available from ISO New England; weather data are from the Open-Meteo archive.}
 
-\acknowledgments{\todo{acknowledge the Boston University Shared Computing Cluster, if the authors agree.}}
+\acknowledgments{The computations in this work were run on the Boston University Shared Computing Cluster, administered by Boston University Research Computing Services.}
 
 \conflictsofinterest{The authors declare no conflicts of interest.}
 

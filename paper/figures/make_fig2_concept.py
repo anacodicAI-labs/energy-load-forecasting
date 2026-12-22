@@ -63,7 +63,7 @@ for ax, (title, sub, preds, truth, q) in zip(axes, cases):
     ax.spines["left"].set_color(MUTED)
 
 axes[0].set_ylabel("electricity demand  →", fontsize=9, color=INK)
-fig.suptitle("Agreement is confidence: the interval widens exactly when the models disagree",
+fig.suptitle("The interval widens when the models disagree",
              fontsize=10.5, color=INK, y=1.02)
 fig.text(0.5, -0.04, "Schematic. Orange marks = the seven model forecasts for the same hour. "
          "The grey interval has the same width in both panels and misses the heatwave; "
