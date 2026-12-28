@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: "If you use this software or its results, please cite it as below."
+title: "Can Model Disagreement Tell Grid Operators When to Trust a Load Forecast? CUAD: Calibrated Uncertainty for Short-Term Load Forecasting in Smart Grids"
+type: software
+license: MIT
+repository-code: "https://github.com/anacodicAI-labs/energy-load-forecasting"
+keywords:
+  - short-term load forecasting
+  - prediction intervals
+  - conformal prediction
+  - uncertainty quantification
+  - ensemble disagreement
+authors:
+  - family-names: Shah
+    given-names: Kavach
+  - family-names: Kaur
+    given-names: Rashanjot
+    orcid: "https://orcid.org/0009-0001-4572-9968"
+  - family-names: Yu
+    given-names: Allan
+    orcid: "https://orcid.org/0009-0001-1403-2316"
+  - family-names: Saha
+    given-names: Rajan
+    orcid: "https://orcid.org/0009-0002-8078-2876"
+  - family-names: Velichety
+    given-names: Jayant
+  - family-names: Pinsky
+    given-names: Eugene
+    orcid: "https://orcid.org/0000-0002-3836-1851"

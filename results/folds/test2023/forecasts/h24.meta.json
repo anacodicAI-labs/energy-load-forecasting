@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "horizon": 24,
+  "region": "ISO-NE",
+  "panel": [
+    "ridge",
+    "lightgbm",
+    "xgboost",
+    "lstm",
+    "sarima",
+    "quantile",
+    "foundation_ts"
+  ],
+  "fit_seconds": {
+    "ridge": 0.09429902500414755,
+    "lightgbm": 1.8047754169965629,
+    "xgboost": 0.4155275100056315,
+    "lstm": 16.132436115003657,
+    "sarima": 1.4139404710003873,
+    "quantile": 1.6204040930024348,
+    "foundation_ts": 26.01552121998975
+  },
+  "devices": {
+    "ridge": "cpu",
+    "lightgbm": "cpu",
+    "xgboost": "cpu",
+    "lstm": "cpu",
+    "sarima": "cpu",
+    "quantile": "cpu",
+    "foundation_ts": "cuda"
+  },
+  "origins": {
+    "origin_hour_local": 0,
+    "spacing_h": 24,
+    "n_calibration": 365,
+    "n_test": 365
+  },
+  "splits": {
+    "version": "v1",
+    "region": "ISO-NE",
+    "freq": "1H",
+    "train": {
+      "start": "2019-06-08T00:00:00+00:00",
+      "end": "2022-01-01T04:00:00+00:00"
+    },
+    "calibration": {
+      "start": "2022-01-01T05:00:00+00:00",
+      "end": "2023-01-01T04:00:00+00:00"
+    },
+    "test": {
+      "start": "2023-01-01T05:00:00+00:00",
+      "end": "2024-01-01T04:00:00+00:00"
+    },
+    "rule": "calendar_US_Eastern_midnight_no_shuffle",
+    "leakage_audit": "passed",
+    "config_hash": "sha256:20c83b28a154a5fa",
+    "regime_thresholds": {
+      "heatwave_daily_max_c": 32.0,
+      "cold_snap_daily_min_c": -7.41
+    }
+  },
+  "feature_cols": [
+    "load_lag_24",
+    "load_lag_48",
+    "load_lag_168",
+    "load_roll_mean_24",
+    "load_roll_std_24",
+    "temp_c",
+    "wind_ms",
+    "humidity",
+    "precip",
+    "solar_wm2",
+    "hour",
+    "dow",
+    "month",
+    "is_holiday",
+    "is_weekend",
+    "load_lag_1",
+    "load_lag_2",
+    "load_lag_6",
+    "load_lag_12",
+    "load_roll_mean_168",
+    "load_roll_max_24",
+    "load_roll_min_24",
+    "hdd",
+    "cdd",
+    "sin_hour",
+    "cos_hour",
+    "sin_dow",
+    "cos_dow",
+    "sin_month",
+    "cos_month",
+    "load_diff_1",
+    "load_diff_24",
+    "temp_x_hour"
+  ],
+  "baselines": [
+    "seasonal_naive",
+    "ets",
+    "prophet",
+    "nbeats"
+  ],
+  "baseline_errors": {},
+  "settings": {
+    "panel": "ridge,lightgbm,xgboost,lstm,sarima,quantile,foundation_ts",
+    "use_tuned_params": false,
+    "foundation_model": "amazon/chronos-bolt-base",
+    "seed": 42,
+    "eval_origin_hour": "0",
+    "eval_roll_step": 24
+  },
+  "hardware": {
+    "platform": "Linux-4.18.0-553.200.2.el8_10.x86_64-x86_64-with-glibc2.28",
+    "processor": "Intel(R) Xeon(R) Gold 6426Y",
+    "cpu_count": 32,
+    "nslots": "16",
+    "gpu": "NVIDIA L40S"
+  },
+  "git_commit": "fc93c93fdcfa726c0f2aeb0155bfbd0230965c53",
+  "git_dirty": false,
+  "fold": "test2023",
+  "created_at": "2026-12-20T19:53:07.022193+00:00"
+}

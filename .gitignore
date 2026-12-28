@@ -1,44 +1,32 @@
 .venv/
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.env
-.env.example
 *.egg-info/
-
-# Artifacts
-runs/
-saved_models/
-# PyTorch Lightning training logs (the N-BEATS baseline writes them to the cwd)
-lightning_logs/
-# ...except the hand-written run used as a test fixture (test_cost_table)
-!code/tests/eval/fixtures/runs/
-
-
-# Data caches (regenerate via build-data). Anchored to code/ where the data lives;
-# a bare "data/raw/" is anchored to the repo root and would not match code/data/.
-# Ignore the CONTENTS of these (not the dirs themselves), so a specific paper
-# input under data/raw/ can be re-included below. A bare "code/data/raw/" would
-# prune the tree and make the negations below unreachable.
-code/data/raw/*
-code/data/processed/
-
-# Exception: the ResStock HVAC buildings are tracked PAPER INPUTS, not
-# regenerable caches. They have no fetch code (downloaded from the OEDI data
-# lake) and each carries a provenance sidecar. The MA buildings are the
-# heat-pump sensitivity set. They and their selection script were removed from
-# the tree in 0617609; recover them with
-#   git checkout 1fd3040 -- code/scripts/select_hvac_building.py code/data/raw/nrel/
-!code/data/raw/nrel/
-code/data/raw/nrel/*
-!code/data/raw/nrel/bldg1_AL_week.parquet
-!code/data/raw/nrel/bldg1_AL_week.parquet.provenance.json
-!code/data/raw/nrel/bldg486202_MA_year.parquet
-!code/data/raw/nrel/bldg486202_MA_year.parquet.provenance.json
-!code/data/raw/nrel/bldg286081_MA_year.parquet
-!code/data/raw/nrel/bldg286081_MA_year.parquet.provenance.json
-!code/data/raw/nrel/bldg274807_MA_year.parquet
-!code/data/raw/nrel/bldg274807_MA_year.parquet.provenance.json
-
-# IDE
+.pytest_cache/
+.ipynb_checkpoints/
 .DS_Store
+
+# Credentials
+.env
+
+# Run artifacts
+/runs/
+/saved_models/
+lightning_logs/
+!tests/eval/fixtures/runs/
+
+# Figures redrawn by `python main.py report`; the released versions are in figures/
+/results/figures/
+
+# Downloads other than the released study data
+/data/raw/*
+!/data/raw/iso_ne/
+!/data/raw/weather/
+/data/raw/iso_ne/*
+!/data/raw/iso_ne/load_2019-01-01_2024-12-31.csv
+/data/raw/weather/*
+!/data/raw/weather/open_boston_2019-01-01_2025-01-01.csv
+!/data/raw/weather/open_boston_2019-01-01_2025-01-01.csv.meta.json
+/data/processed/*
+!/data/processed/ISO-NE/
+/data/processed/ISO-NE/folds/
