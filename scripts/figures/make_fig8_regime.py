@@ -25,7 +25,7 @@ for i, (r, lab) in enumerate(rows):
                 label=name if i == 0 else None)
         if k < 2:
             ax.text(101.2, y, f"{100 * v.picp:.1f}", fontsize=8.6, va="center", color=INK)
-ax.set_yticks([3, 2, 1, 0], [f"{lab}\n{int(d.loc[(r, 'cuad')].n):,} hours" for r, lab in rows], fontsize=9)
+ax.set_yticks([3, 2, 1, 0], [f"{lab}\n{int(d.loc[(r, 'cuad')].n)} hours" for r, lab in rows], fontsize=9)
 clean_axes(ax, "x")
 ax.set_xlim(50, 104)
 ax.set_ylim(-0.5, 3.5)

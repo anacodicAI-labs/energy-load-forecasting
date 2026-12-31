@@ -2,6 +2,7 @@
 from style import AQUA, BLUE, INK, MUTED, ORANGE, arrow, box, new_canvas, save
 
 fig, ax = new_canvas(9.6, 4.3, ylim=(-6, 50))
+ax.set_xlim(-0.5, 103)
 
 ax.text(50, 47, "CUAD: one table in, a calibrated interval and an audit record out",
         ha="center", fontsize=10.5, color=INK)
@@ -36,14 +37,14 @@ box(ax, 67, 8, 15, 10, "calibration year", MUTED, sub="past forecasts vs\nwhat h
 arrow(ax, 74.5, 18.4, 74.5, 24.6, MUTED)
 
 # R5 output
-box(ax, 86, 27, 13.5, 11, "R5  Forecast", AQUA, sub="point + [low, high]\n+ who pulled it",
+box(ax, 86, 27, 16, 11, "R5  Forecast", AQUA, sub="point + [low, high]\n+ who pulled it",
     fs=8.6)
-box(ax, 86, 10, 13.5, 11, "audit record", INK, sub="every stage saved;\nre-runnable",
+box(ax, 86, 10, 16, 11, "audit record", INK, sub="every stage saved;\nre-runnable",
     fs=8.4, lw=1.2)
 arrow(ax, 82.6, 33.0, 85.6, 33.0, AQUA)
 arrow(ax, 82.6, 28.0, 85.6, 17.5, MUTED, rad=-0.1)
 
-ax.text(50, -4.4, "Colours carry the same meaning in every figure: blue = data, "
+ax.text(50, -4.4, "Colours in the diagrams: blue = data, "
         "orange = the model panel and its disagreement, green = the calibrated interval.",
         ha="center", fontsize=7.6, color=MUTED)
 save(fig, "fig3_system")

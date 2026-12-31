@@ -22,7 +22,7 @@ box(ax, 1, 18, 29, 20, "1  Score the past", ORANGE,
     sub="for each past hour:\nhow wrong was the consensus,\nmeasured in units of spread\n\n"
         r"$r = |y - \hat{y}|\,/\,(s + \beta)$", fs=9.2, sub_fs=8.0)
 box(ax, 35.5, 18, 29, 20, "2  Pick the 90th percentile", AQUA,
-    sub="sort the scores; the 90th-percentile\nscore becomes the scale factor\n\n"
+    sub="sort the scores; the 90th\npercentile is the scale factor\n\n"
         r"$\hat{q}_h = Q_{0.9}\{\,r \text{ at lead } h\,\}$", fs=9.2, sub_fs=8.0)
 box(ax, 70, 18, 29, 20, "3  Build the interval", AQUA,
     sub="stretch today's spread\nby that factor\n\n"
