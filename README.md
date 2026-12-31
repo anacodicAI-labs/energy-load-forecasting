@@ -87,7 +87,8 @@ pip install -e ".[dev,dl,foundation]"     # also needed to retrain the panel
 python main.py report                           # 2024: tables, figures, 360 consistency checks
 PANELCAST_FOLD=test2023 python main.py report   # 2023 replication
 python scripts/check_numbers.py                 # checks only
-for f in scripts/figures/make_*.py; do python "$f"; done   # diagrams, Figure 11, overview
+python scripts/levels_eval.py results           # nominal levels, quantile score, coverage tests
+for f in scripts/figures/make_*.py; do python "$f"; done   # diagrams, coverage figures, overview
 ```
 
 **From the data (retrains all models).** The feature table is included. The released run used a GPU for Chronos-Bolt.
@@ -110,15 +111,17 @@ In a refit on sample days with newer library versions, Ridge, LightGBM, LightGBM
 | Paper item | File in `results/` |
 |---|---|
 | Tables 2 and 3 | `benchmark_main.csv` |
-| Table 4 | `ablation_design.csv` |
-| Table 5 | `cost_latency.csv` |
-| Figure 1 | `panel_test_week.csv` |
-| Figure 6 | `coverage_by_horizon.csv` |
-| Figure 7 | `spread_vs_error.csv`, `spread_error_correlation.csv` |
-| Figure 8 | `coverage_by_regime.csv` |
-| Figure 9 | `coverage_rolling.csv` |
-| Figure 10 | `ablation_agents.csv` |
-| Figure 11 | `coverage_by_difficulty.csv` |
+| Table 4 | `levels_tests.csv`, `levels_quantile_score.csv` |
+| Table 5 | `ablation_design.csv` |
+| Table 6 | `cost_latency.csv` |
+| Figure 1 (`fig1_test_week`) | `panel_test_week.csv` |
+| Figure 6 (`fig12_calibration_levels`) | `levels_reliability.csv` |
+| Figure 7 (`fig6_coverage_by_lead`) | `coverage_by_horizon.csv` |
+| Figure 8 (`fig7_spread_vs_error`) | `spread_vs_error.csv`, `spread_error_correlation.csv` |
+| Figure 9 (`fig11_coverage_by_difficulty`) | `coverage_by_difficulty.csv` |
+| Figure 10 (`fig8_coverage_by_regime`) | `coverage_by_regime.csv` |
+| Figure 11 (`fig9_rolling_coverage`) | `coverage_rolling.csv` |
+| Figure 12 (`fig10_leave_one_out`) | `ablation_agents.csv` |
 
 Figures 2 to 5 are diagrams drawn by `scripts/figures/`.
 
@@ -159,7 +162,7 @@ pytest -q
 @misc{shah2026cuad,
   title  = {Can Model Disagreement Tell Grid Operators When to Trust a Load Forecast?
             CUAD: Calibrated Uncertainty for Short-Term Load Forecasting in Smart Grids},
-  author = {Shah, Kavach and Kaur, Rashanjot and Yu, Allan and Saha, Rajan and
+  author = {Shah, Kavach and Saha, Rajan and Yu, Allan and Kaur, Rashanjot and
             Velichety, Jayant and Pinsky, Eugene},
   year   = {2026},
   url    = {https://github.com/anacodicAI-labs/energy-load-forecasting}
